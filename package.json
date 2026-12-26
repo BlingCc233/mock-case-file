@@ -62,7 +62,7 @@
       "target": [
         "nsis"
       ],
-      "artifactName": "${productName}-${version}-${arch}-Setup.${ext}"
+      "artifactName": "mock-case-file-${version}-${arch}-Setup.${ext}"
     },
     "mac": {
       "target": [
@@ -71,7 +71,7 @@
       ],
       "category": "public.app-category.utilities",
       "identity": null,
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "mock-case-file-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
