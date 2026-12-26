@@ -1,5 +1,6 @@
 "use strict";
 
+const { existsSync } = require("node:fs");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const jpeg = require("jpeg-js");
@@ -152,7 +153,16 @@ function decodeCtc(output, dictionary) {
 }
 
 async function loadOcrRuntime(rootDir) {
-  const ort = await import("onnxruntime-web");
+  // Electron 22's ESM loader cannot load onnxruntime-web's .mjs/.wasm files from inside app.asar.
+  // In a packaged app, load onnxruntime-web from app.asar.unpacked so its relative dynamic imports
+  // resolve to real files on disk; in dev just require the normal package.
+  let ort;
+  const unpackedOrt = path.join(process.resourcesPath || "", "app.asar.unpacked", "node_modules", "onnxruntime-web");
+  if (process.resourcesPath && existsSync(unpackedOrt)) {
+    ort = require(unpackedOrt);
+  } else {
+    ort = require("onnxruntime-web");
+  }
   const candidates = [
     path.join(rootDir, "resources", "ppocrv6"),
     path.join(process.resourcesPath || "", "resources", "ppocrv6"),

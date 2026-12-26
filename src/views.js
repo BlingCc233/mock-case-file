@@ -665,8 +665,10 @@ function modal(key, title, closeAction, content, cls = "") {
 function loginModal(state) {
   const m = state.loginModal;
   const history = state.boot?.credentialsStatus?.loginHistory || [];
-  const savedSet = new Set(state.boot?.credentialsStatus?.savedUsers || []);
-  const recent = history.slice(0, 8);
+  const savedUsers = state.boot?.credentialsStatus?.savedUsers || [];
+  const savedSet = new Set(savedUsers);
+  const names = [...new Set([...savedUsers, ...history.map((h) => h.username)])].slice(0, 10);
+  const recent = names.map((name) => history.find((h) => h.username === name) || { username: name });
   return modal("m-login", m.role || "执法系统登录", "close-login-modal", `
     <div class="modal-body">
       <p class="lead">输入执法系统帐密后自动完成登录（含滑块验证）。成功登录后会记住帐密，下次可直接使用已保存凭据自动登录；输入新密码并登录成功会覆盖旧密码。</p>

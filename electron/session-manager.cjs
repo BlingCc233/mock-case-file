@@ -63,9 +63,8 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     const all = readSessions();
     const rec = all[key];
     if (!rec || !rec.token) return null;
-    if (rec.expired && Number(rec.expired) < Date.now() + 60_000) return null;
-    const ok = await apiClient.checkTokenValid(rec.token, rec.userInfo || {});
-    if (!ok) {
+    const expiredAt = Number(rec.expired) || 0;
+    if (expiredAt && expiredAt < Date.now() + 60_000) {
       delete all[key];
       writeSessions(all);
       return null;
@@ -563,20 +562,28 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     }
   }
 
-  async function readValidSnapshot(win) {
+  async function readRestoredSession(win) {
     const snap = await readRawSnapshot(win);
     if (!snap?.token) return null;
-    const base = {
+    const expiredAt = Number(snap.expired) || 0;
+    if (expiredAt && expiredAt < Date.now() + 60_000) return null;
+    return {
       token: snap.token,
       expired: snap.expired || String(Date.now() + 10 * 3600 * 1000),
       userInfo: snap.userInfo || { username: "" }
     };
-    // If the app already left the login route with token + userInfo, it's a completed login.
-    if (!snap.onLoginPage && snap.userInfo) return base;
-    // Otherwise verify the token against the case API (covers transient route state and
-    // restoring a still-valid session from the persistent login partition).
-    const ok = await apiClient.checkTokenValid(snap.token, snap.userInfo || {});
-    return ok ? base : null;
+  }
+
+  async function readValidSnapshot(win) {
+    const snap = await readRawSnapshot(win);
+    if (!snap?.token) return null;
+    const expiredAt = Number(snap.expired) || 0;
+    if (expiredAt && expiredAt < Date.now() + 60_000) return null;
+    return {
+      token: snap.token,
+      expired: snap.expired || String(Date.now() + 10 * 3600 * 1000),
+      userInfo: snap.userInfo || { username: "" }
+    };
   }
 
   async function readLoginProgress(win) {
@@ -699,7 +706,7 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
       await waitForPageReady(win);
 
       // Reuse a still-valid session already present in this account's persistent login partition.
-      const restored = await readValidSnapshot(win);
+      const restored = await readRestoredSession(win);
       if (restored) {
         finalSnap = restored;
         // leave finalSnap in place; skip login rounds below
@@ -717,6 +724,7 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
       const deadline = Date.now() + AUTO_LOGIN_TIMEOUT_MS;
       for (let round = 0; round < 3 && Date.now() < deadline && !closedEarly && !finalSnap; round += 1) {
         await clearCaptchaSolved(win);
+        await waitForLoginForm(win, 2500);
         let filled = await fillLoginForm(win, username, password);
         if (!filled) {
           await waitForLoginForm(win, 1500);

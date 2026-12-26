@@ -444,18 +444,24 @@ const actions = {
   "mode-sim": () => switchMode("simulation"),
   "login-main": () => {
     const { loginAccount } = runContext();
-    const lastSaved = state.boot?.credentialsStatus?.loginHistory?.[0]?.username;
-    openLoginModal({ username: lastSaved || loginAccount, role: "主办会话登录", target: "main" });
+    openLoginModal({ username: loginAccount, role: "主办会话登录", target: "main" });
   },
   "login-leader": () => {
     openLoginModal({ username: "史正健", role: "审批会话登录", target: "leader" });
   },
   "close-login-modal": closeLoginModal,
   "pick-login-user": (v) => {
-    if (!state.loginModal) return;
+    if (!state.loginModal || state.loginModal.busy) return;
     state.loginModal.username = v;
     state.loginModal.error = "";
     render();
+    const usernameInput = document.querySelector("#loginUsername");
+    if (usernameInput) usernameInput.value = v;
+    const savedSet = new Set(state.boot?.credentialsStatus?.savedUsers || []);
+    if (savedSet.has(v)) {
+      login({ username: v, password: "" });
+      return;
+    }
     document.querySelector("#loginPassword")?.focus();
   },
   "open-signing-modal": () => { state.signingModal = true; render(); },
