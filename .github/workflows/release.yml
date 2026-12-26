@@ -1,0 +1,111 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test & build frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  build-win7-x86:
+    name: Windows 7 x86 (ia32) installer
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --win nsis --ia32 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win7-x86-installer
+          path: |
+            release/*-ia32-Setup.exe
+            release/*-ia32-Setup.exe.blockmap
+          if-no-files-found: error
+
+  build-win11-amd64:
+    name: Windows 11 amd64+ (x64) installer
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --win nsis --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win11-amd64-installer
+          path: |
+            release/*-x64-Setup.exe
+            release/*-x64-Setup.exe.blockmap
+          if-no-files-found: error
+
+  build-macos-arm64:
+    name: macOS Apple Silicon (arm64) dmg/zip
+    needs: test
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --mac dmg zip --arm64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-dmg-zip
+          path: |
+            release/*-arm64.dmg
+            release/*-arm64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs:
+      - build-win7-x86
+      - build-win11-amd64
+      - build-macos-arm64
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: List release files
+        run: find artifacts -maxdepth 2 -type f -print
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**
+          generate_release_notes: true
+          draft: false
+          prerelease: false

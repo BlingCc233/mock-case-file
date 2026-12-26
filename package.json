@@ -1,0 +1,88 @@
+{
+  "name": "qh-compensation-desk",
+  "version": "0.0.1",
+  "description": "青海公路赔补偿一键办案工作台",
+  "author": "blingcc <1342171891@qq.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BlingCc233/mock-case-file.git"
+  },
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "desktop:dev": "npm run build && electron electron/main.cjs",
+    "package:win:dir": "npm run build && electron-builder --win dir --x64 --publish never",
+    "package:win:ia32": "npm run build && electron-builder --win nsis --ia32 --publish never",
+    "package:win:x64": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "package:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "package:mac:arm64": "npm run build && electron-builder --mac dmg zip --arm64 --publish never",
+    "test": "node --test test/workflow.test.cjs"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "js-yaml": "^4.1.0",
+    "lucide": "^0.468.0",
+    "onnxruntime-web": "^1.29.0",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@fontsource/barlow": "^6.0.0",
+    "@fontsource/barlow-condensed": "^6.0.0",
+    "@fontsource/noto-sans-sc": "^6.0.0",
+    "@fontsource/noto-serif-sc": "^6.0.0",
+    "electron": "22.3.27",
+    "electron-builder": "26.15.3",
+    "morphdom": "^2.7.8",
+    "vite": "^8.1.0"
+  },
+  "build": {
+    "appId": "cn.qh.compensation.desk",
+    "productName": "赔补偿办案工作台",
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/ppocrv6",
+        "to": "resources/ppocrv6"
+      }
+    ],
+    "win": {
+      "icon": "resources/logo.ico",
+      "target": [
+        "nsis"
+      ],
+      "artifactName": "${productName}-${version}-${arch}-Setup.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.utilities",
+      "identity": null,
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "asarUnpack": [
+      "**/node_modules/onnxruntime-web/**"
+    ]
+  },
+  "optionalDependencies": {
+    "@rolldown/binding-linux-x64-gnu": "^1.2.7"
+  }
+}

@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>青海省综合执法系统文书签章专用系统</title>
+    <link rel="shortcut icon" href="/H5PDF/myImg/favicon.ico">
+
+    <link rel="stylesheet" href="/H5PDF/jBox-2.3/Skins/Green/jbox.css"/>
+    <link rel="stylesheet" href="/H5PDF/myCss/pdfView/base.css"/>
+    <link rel="stylesheet" href="/H5PDF/myCss/pdfView/zhucai.css"/>
+    <link href="/H5PDF/myCss/pdfView/jquery-ui.css" rel="stylesheet">
+    <link href="/H5PDF/myCss/pdfView/updateIndex.css" rel="stylesheet">
+    <link rel="stylesheet" href="/H5PDF/myCss/pdfView/ty_css.css"/>
+    <style>
+        /*隐藏掉我们模型的checkbox*/
+        .my_protocol .input_agreement_protocol {
+            appearance: none;
+            -webkit-appearance: none;
+            outline: none;
+            display: none;
+        }
+
+        /*未选中时*/
+        .my_protocol .input_agreement_protocol + span {
+            width: 16px;
+            height: 16px;
+            background-color: red;
+            display: inline-block;
+            background: url(/H5PDF/myImg/icon_checkbox.png) no-repeat;
+            background-position-x: 0px;
+            background-position-y: -25px;
+            position: relative;
+            top: 3px;
+        }
+
+        /*选中checkbox时,修改背景图片的位置*/
+        .my_protocol {
+            display: block;
+        }
+
+        .my_protocol .input_agreement_protocol:checked + span {
+            background-position: 0 0px
+        }
+
+        .pageScope {
+            margin: 10px 0 10px 20px;
+        }
+
+        .split {
+            margin: 0 3px;
+        }
+
+        .pageScope input {
+            width: 80px;
+            margin: 0 3px;
+            text-align: center;
+        }
+
+        .sealImgBox {
+            position: relative;
+        }
+
+        .sealImgBox .leftBtn {
+            left: 0;
+        }
+
+        .sealImgBox .rightBtn {
+            right: 0;
+        }
+
+        /*弹框*/
+        .ty_body_box {
+            top: 60px;
+            background: #eaeff5;
+            padding: 15px;
+        }
+
+        .ty_body {
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: 0px;
+            bottom: 0;
+            z-index: 998;
+            width: auto;
+            overflow: hidden;
+            overflow-y: auto;
+        }
+
+        .ty-content {
+            background: #fff;
+            width: 100%;
+            height: 100%;
+            border-radius: 8px;
+            position: relative;
+            overflow: auto;
+            min-height: 100%;
+        }
+
+        #mobile, #iptMsg {
+            width: 170px;
+            border: 0;
+            border-bottom: 1px solid #ddd;
+            padding: 6px 2px;
+            font-size: 16px;
+            transition: border-color .2s;
+            margin-top: 20px;
+        }
+
+        #iptMsg:focus {
+            border-bottom-color: #3674b3;
+        }
+
+        input[type=number] {
+            -moz-appearance: textfield;
+        }
+
+        input[type=number]::-webkit-inner-spin-button,
+        input[type=number]::-webkit-outer-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .selecQitSeal {
+            position: fixed;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, .5);
+            z-index: 1900;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            display: none;
+        }
+
+        #reSelectSeal {
+            color: red;
+            cursor: pointer;
+        }
+
+        .sealImgBoxs {
+            border: 10px solid #F1F3F7;
+            margin: 15px auto;
+            background-color: #fff;
+            position: relative;
+            margin-bottom: 0;
+            padding: 20px;
+        }
+
+        .leftBtns {
+            position: absolute;
+            top: 50%;
+            transform: translate(0, -50%);
+            cursor: pointer;
+            left: 10px;
+        }
+
+        .sealImgBoxs .leftBtns img {
+            width: 25px;
+            height: 35px;
+        }
+
+        .rightBtns {
+            position: absolute;
+            top: 50%;
+            transform: translate(0, -50%);
+            cursor: pointer;
+            right: 10px;
+        }
+
+        .sealImgBoxs .rightBtns img {
+            width: 25px;
+            height: 35px;
+        }
+
+        .imgLists {
+            width: 675px;
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            margin-top: 20px;
+            margin-bottom: 20px;
+        }
+
+        .qifengList > span {
+            font-size: 17px;
+        }
+
+        .imgLists > div {
+            margin-left: 8px;
+            margin-bottom: 8px;
+            border: 1px solid #eee;
+            border-radius: 10px;
+            padding: 4px;
+        }
+
+        .imgLists > div > img {
+            width: 150px;
+            /*height: 150px;*/
+        }
+
+        .handlerbtn > span {
+            font-size: 18px;
+        }
+
+        .submitBtn {
+            display: flex;
+            justify-content: flex-end;
+            align-items: center;
+        }
+
+        .submitBtn > div {
+            width: 120px;
+            height: 40px;
+            background-color: #0f91dd;
+            line-height: 40px;
+            font-size: 16px;
+            color: #fff;
+            text-align: center;
+            margin-left: 10px;
+            border-radius: 10px;
+            margin-top: 20px;
+            cursor: pointer;
+        }
+
+        .jbox-tip{
+            z-index: 100001 !important;
+        }
+
+    </style>
+</head>
+<body>
+
+
+<div class="titleTop">
+    <div class="logoTop">
+        <img src="/H5PDF/myImg/img/yqtLogo.png" alt="">
+    </div>
+    <div style="font-weight:bold;font-size:18px;" class="title"></div>
+    <div class="exit">
+        <span style="margin-right:10px">退出</span>
+        <img style="width: 18px;height: 14px;" src="/H5PDF/myImg/img/exit.png" alt="">
+    </div>
+</div>
+
+<div class="sealBox">
+    <div class="selecQitSeal">
+        <div class="sealImgBoxs">
+            <!--            <div class="leftBtns" id="leftCount">-->
+            <!--                <img th:src="@{'/myImg/img/l_btn.png'}" alt="">-->
+            <!--            </div>-->
+            <!--;height: 140px;margin: auto;position: absolute;-->
+            <div class="qifengList">
+                <span>提示:您本次签章使用了多个不同的电子印章,请从下面印章中选择一个印章做为骑缝章</span>
+                <div class="imgLists">
+                    <img style="max-width: 200px;" id="qifengSeal" draggable="false" src="" alt="">
+                </div>
+
+            </div>
+            <!--            <img style="max-width: 200px;" id="qifengSeal" draggable="false" src="" alt="">-->
+            <!--            <div class="rightBtns" id="rightCount">-->
+            <!--                <img th:src="@{'/myImg/img/r_btn.png'}" alt="">-->
+            <!--            </div>-->
+            <div class="handlerbtn">
+                <span>提示:确认签署后，文件将不可更改，是否继续</span>
+                <div class="submitBtn">
+                    <div id="submitSeals">确认</div>
+                    <div id="cancleSelect">取消</div>
+                </div>
+            </div>
+        </div>
+        <div>
+            <!--            <button id="submitQifengSeal">确认</button>-->
+            <!--            <button>取消</button>-->
+        </div>
+    </div>
+    <!--tab栏按钮-->
+    <div class="tab_left">
+        <div>
+            <img src="/H5PDF/myImg/img/page.png" alt="">
+        </div>
+        <!--<div>-->
+        <!--<img th:src="@{'/myImg/img/signature.png'}"  alt="">-->
+        <!--</div>-->
+    </div>
+    <!--页面缩略图-->
+    <div class="sealMenu" id="asdasd">
+        <div class="menuTitle">
+            <p style="color: #1B65FF;">页面缩略图</p>
+            <p style="color: #888888;font-size: 12px">使用缩略图跳转到指定页面</p>
+        </div>
+        <div id="sealBody">
+            <div></div>
+        </div>
+    </div>
+    <!--中间大图-->
+    <div class="sealCon seal-con" style="overflow-x: auto;">
+        <ul id="imgUl" style="position: relative">
+            <img style="z-index: 9999;display: none" id="sealList_seal" draggable="false" src="" alt="">
+            <!--<img style="z-index: 9999;display: none" id="-->
+            <!--" draggable="true" src="" alt="">-->
+        </ul>
+        <div id="moveBar" class="moveBar" style="pointer-events: none;">
+            <div id="banner"></div>
+        </div>
+        <div id="fixFun">
+            <div class="cPage">
+                <input value="" disabled/>
+                <span></span>
+            </div>
+            <div class="arrow">
+                <img class="arrowL" src="/H5PDF/myImg/img/arrowLeft.png" alt=""/>
+                <img class="arrowR" src="/H5PDF/myImg/img/arrowRight_active.png" alt=""/>
+            </div>
+            <img class="fullScreen" src="/H5PDF/myImg/img/fullScreen.png" alt=""/>
+        </div>
+    </div>
+    <!--右侧印章信息-->
+    <div class="sealOperate">
+        <div>
+            <!--合同信息-->
+            <!-- <div class="sealInfo"> -->
+                <!-- <div class="sealInfoTitle">合同信息</div> -->
+                <!-- <div class="sealInfoCon"> -->
+                    <!-- <p><span>合同编号：</span> <span id="code"></span></p> -->
+                    <!-- <p><span>合同名称： </span><span></span></p> -->
+                    <!-- <p><span>发起人：</span><span></span></p> -->
+                <!-- </div> -->
+            <!-- </div> -->
+            <!--批注-->
+            <div class="sealInfo" id="showPostil">
+                <div class="sealInfoTitle">批注</div>
+                <div class="postilCon">
+                    <div class="dateImg">
+                        <img src="/H5PDF/myImg/img/calendar.png" alt="">
+                        <div class="postil datePostil" style="color:#009DE1">
+                            日期批注
+                        </div>
+                    </div>
+                    <div class="textImg">
+                        <img src="/H5PDF/myImg/img/text.png" alt="">
+                        <div class="postil textPostil" style="color:#FD8A00">
+                            文本批注
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <!--印章-->
+            <div class="sealInfo" style="position: absolute;">
+                <div class="sealInfoTitle">印章</div>
+                <div class="sealInfoCon">
+                    <p class="sealInfoConp1 dragBtn" style="color:#888888">点击印章图片</p>
+                    <p class="sealInfoConp2 dragBtn" style="color:#888888">拖动印章到文件内签章位置后</p>
+                    <p style="color:#888888">点击【签章】按钮完成签章操作</p>
+
+                    <p id="reSelectSeal" onclick="reSelectSeal()">重新选择印章</p>
+                    <div class="sealImgBox chooseSeal" id="sealList_seal_con">
+                        <div class="leftBtn sealBtn">
+                            <img src="/H5PDF/myImg/img/l_btn.png" alt="">
+                        </div>
+                        <!--;height: 140px;margin: auto;position: absolute;-->
+                        <img style="max-width: 200px;" id="sealList_seal_old" draggable="false" src="" alt="">
+                        <div class="rightBtn sealBtn">
+                            <img src="/H5PDF/myImg/img/r_btn.png" alt="">
+                        </div>
+                    </div>
+                    <!--<p style="text-align: center">劳动合同</p>-->
+                </div>
+                <!--id="submitBtn"-->
+
+                <label class="my_protocol pagingSeal" style="margin-left:20px">
+                    <input id="isAddPagingSeal" class="input_agreement_protocol" type="checkbox" checked value="1"/>
+                    <span></span>
+                    <span>加盖骑缝章</span>
+                </label>
+
+                <div id="batchSignBox">
+                    <label class="my_protocol" style="margin-left:20px;margin-top: 5px;">
+                        <input id="isBatchSign" class="input_agreement_protocol" type="checkbox" checked/>
+                        <span></span>
+                        <span>是否批量签章</span>
+                    </label>
+
+                    <div class="my_protocol pageScope">
+                        <div>批量盖章范围：</div>
+                        从
+                        <input id="startPage" value=1 onkeyup="value=value.replace(/[^\d]/g,'') "
+                               onbeforepaste="clipboardData.setData('text',clipboardData.getData('text').replace(/[^\d]/g,''))">
+                        <span class="split">-</span>
+                        <input id="endPage" onkeyup="value=value.replace(/[^\d]/g,'') "
+                               onbeforepaste="clipboardData.setData('text',clipboardData.getData('text').replace(/[^\d]/g,''))">
+                        页
+                    </div>
+                </div>
+
+                <div class="signBtn" id="submitBtn">
+                    <img src="/H5PDF/myImg/img/button.png" alt="">
+                    <p>签章</p>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!--日期批注遮罩-->
+    <div class="dateShow">
+        <div class="bgTop dateBgTop">
+            <div>日期批注</div>
+            <div class="dateHide">
+                <img src="/H5PDF/myImg/img/closing.png" alt="">
+            </div>
+        </div>
+        <ul class="dateOptions">
+            <li>
+                <p>颜色： </p>
+                <div class="boxChild-btn-color" id="getColor">
+<!--                    <div class="colorChoose redColor" style="border:1px solid #ff0000" data_color="ff0000">-->
+<!--                    </div>-->
+                    <div class="colorChoose grayColor" style="border:1px solid #000000" data_color="000000">
+                    </div>
+<!--                    <div class="colorChoose" style="border:1px solid #009DE1" data_color="009DE1">-->
+<!--                    </div>-->
+                </div>
+            </li>
+            <li>
+                <p>字号： </p>
+                <div class="fontSizeSelect">
+                    <div class="plus">+</div>
+                    <input type="number" value="20" id="fontSizeS" readonly="readonly"/>
+                    <div class="reduce">-</div>
+                </div>
+            </li>
+            <li>
+                <p>选择日期： </p>
+                <div class="dateSelect">
+                    <input type="text" value="" id="datepicker">
+                    <img src="/H5PDF/myImg/img/calendarChoose.png" alt="">
+                </div>
+            </li>
+            <li>
+                <p>日期样式： </p>
+                <div class="dateStyle">
+                    <select id="format">
+						<option value="yy&nbsp;mm&nbsp;dd" selected>年&nbsp;月&nbsp;日</option>
+						<option value="yy年mm月dd日">YYYY年MM月DD日</option>
+                        <option value="yy-mm-dd">年-月-日</option>
+                        <option value="mm/dd/yy">月/日/年</option>
+                        <option value="yy/mm/dd">年/月/日</option>
+                        <option value="dd/mm/yy">日/月/年</option>
+                        <option value="yy.mm.dd">年.月.日</option>
+                        <option value="d MM, y">日 月份,年</option>
+                        <option value="DD, d MM, yy">星期, 日 月份, 年份</option>
+                    </select>
+                </div>
+                <div class="signBtn" id="dateBtn" style="margin-top:10px">
+                    <img src="/H5PDF/myImg/img/button.png" alt="">
+                    <p>确定</p>
+                </div>
+                <!--                <div class="dateTips">-->
+                <!--                    <p>拖动下面的日期到指定位置 </p>-->
+                <!--                    <p>插入日期批注</p>-->
+                <!--                    <div class="dateImgBox" id="sealList_date_con">-->
+                <!--                        <img style="display:none;z-index: 9999;position: static !important;" id="sealList_date" draggable="false"  src="" alt="">-->
+                <!--                    </div>-->
+                <!--                </div>-->
+            </li>
+        </ul>
+    </div>
+    <!--文本批注遮罩-->
+    <div class="textShow">
+        <div class="bgTop textBgTop">
+            <div>文本批注</div>
+            <div class="textHide">
+                <img src="/H5PDF/myImg/img/closing.png" alt="">
+            </div>
+        </div>
+        <ul class="dateOptions">
+            <li>
+                <p>颜色： </p>
+                <div class="boxChild-btn-color" id="getTextColor">
+                    <div class="colorChoose redColor" style="border:1px solid #ff0000" data_color="ff0000">
+                    </div>
+                    <div class="colorChoose" style="border:1px solid #000000" data_color="000000">
+                    </div>
+                    <div class="colorChoose" style="border:1px solid #009DE1" data_color="009DE1">
+                    </div>
+                </div>
+            </li>
+            <li>
+                <p>字号： </p>
+                <div class="fontSizeSelect">
+                    <div class="plusT">+</div>
+                    <input type="number" value="20" id="fontSizeT" readonly="readonly"/>
+                    <div class="reduceT">-</div>
+                </div>
+            </li>
+            <li>
+                <p>请输入批注内容：</p>
+                <textarea name="" cols="30" rows="10" id="textarea"></textarea>
+
+                <div class="textSignBtn">
+                    <div id="textConfirm">确定</div>
+                    <div id="textClear">清除</div>
+                </div>
+                <!--                <div class="dateTips">-->
+                <!--                    <p>-->
+                <!--                        拖动下面的文字批注到指定位置-->
+                <!--                    </p>-->
+                <!--                    <p>插入文字批注</p>-->
+                <!--                    <div class="dateImgBox" id="sealList_text_con">-->
+                <!--                        <img id="text_seal_M" style="display: none;z-index: 9999;" draggable="false" src="" alt="">-->
+                <!--                    </div>-->
+                <!--                </div>-->
+            </li>
+        </ul>
+    </div>
+    <!--登录-->
+    <div class="ty_body ty_body_box" id="loginModule">
+        <div class="ty-content">
+            <div class="pw">
+                <div class="pw_header">
+                    校验签章密码
+                </div>
+                <div class="pw_msg">您正在进行签章密码校验，请输入您的签章密码！</div>
+                <div class="pw_hr">
+                    <span></span>
+                </div>
+                <div class="pw_box">
+                    <label class="pw_box_title">登录账号：</label>
+                    <div class="pw_box_block">
+                        <input type="text" class="pw_input pw_input_disabled" value="" placeholder="请输入登录账号">
+                    </div>
+                </div>
+                <div class="pw_box">
+                    <label class="pw_box_title">签章密码：</label>
+                    <div class="pw_box_block">
+                        <input type="password" class="pw_input pw_input_value" value="" placeholder="请输入签章密码">
+                    </div>
+                </div>
+                <div class="pw_footer_btn">
+                    <button class="pw_btn pw_queding">确定</button>
+                    <button class="pw_btn pw_quxiao">取消</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+<script src="/H5PDF/myJs/jquery1.7.2.js"></script>
+<script src="/H5PDF/myJs/Tdrag.min.js"></script>
+<script src="/H5PDF/myJs/jquery-migrate-1.1.1.min.js"></script>
+<script src="/H5PDF/jBox-2.3/jquery.jBox-2.3.min.js"></script>
+<script src="/H5PDF/jBox-2.3/i18n/jquery.jBox-zh-CN.js"></script>
+<script src="/H5PDF/myJs/base64.js"></script>
+<script src="/H5PDF/myJs/jquery.base64.js"></script>
+<script src="/H5PDF/myJs/jquery-ui.js"></script>
+<!--<script th:src="@{/myJs/jquery-ui-datepicker.zh-CN}" ></script>-->
+
+<script>
+    // var signPageTitle = "\u9752\u6D77\u7701\u7EFC\u5408\u6267\u6CD5\u7CFB\u7EDF\u6587\u4E66\u7B7E\u7AE0\u4E13\u7528\u7CFB\u7EDF";
+    // $('.header').html(signPageTitle)
+    /*<![CDATA[*/
+  //  var basePath = "http:\/\/111.12.130.39:18083\/H5PDF";
+    var basePath = "\/\/111.12.130.39:18083\/H5PDF";
+    basePath = window.location.protocol + basePath;
+    var telephone = null;
+    var isSendSms = false;
+    var smsStrongVerification = null;
+    // 获取 model 中的值
+    var imageDpi;
+    var viewId = "064dd054a98294b4ee17b501bb42885f_20260901205348";
+    viewId = null === viewId ? '' : String(viewId);
+    var imgSize = 1;// 图片总数, 初始化加载一次
+    var startSize = 0;// 图片当前开始加载数
+    var endSize = 1;// 图片当前结束加载数
+    var imgList = ["http:\/\/63.1.21.210:18083\/H5PDF\/pdfResource\/064dd054a98294b4ee17b501bb42885f_20260901205348\/imgSource\/0.jpg?1788267228978"];// 图片路径集合
+    var operType = "1"; // 签章类型 1-软证书 2-ukey
+    var sealType = "2";
+    var dragSeal = 1; //是否=需要拖动签章 1，0需要 2不需要
+    var contractNumber = null  //合同编号
+    // var sealCodeAndImages = null;
+    var addMuSeal = "0";  //是否显示骑士章
+    // console.log(sealCodeAndImages);
+    var appVersion = null;
+    var appAccount = null;
+    var appPassword = null;
+    var userId = null;
+    var appServerUrl = null;
+    var certPassword = null;
+    var dicType = "1";
+    var isLogin = "true";
+    var appId = "d01fa78a4c3e4fad82703705b618b4c3";
+    var imageMultiple = 2;   //图片倍数
+    var batchSign = "0"
+
+    // 2022-04-22
+    var limitSealTimes = false // 是否开启限制印章个数
+    var addSealTimes = null // 当前文档最多加盖印章个数
+    addSealTimes = addSealTimes == null ? -1 : addSealTimes
+
+    // alert(imageMultiple + '图片倍数')
+    $('#code').html(contractNumber)  //合同编号
+    if (addMuSeal == '0') {
+        $('.pagingSeal').hide();
+    }
+    if (dragSeal == 2) {  //不拖拽的时候隐藏部分提示语
+        $('.dragBtn').hide()
+        $("#showPostil").css("display", "none");
+    } else {
+        $("#showPostil").css("display", "block");
+    }
+    if (operType == 2) {
+        $("#reSelectSeal").show()
+    } else {
+        $("#reSelectSeal").hide()
+    }
+
+    imgList = imgList.map((item, index) => {
+       return item.substring(item.search("/H5PDF"))
+    })
+
+</script>
+<script src="/H5PDF/myJs/pdfShow/zhucai.js"></script>
+
+<script>
+    $('#cancleSelect').on('click', function () {
+        $('.selecQitSeal').hide()
+        placeFlag = false
+    })
+    //不显示登录页
+    var sealCodeAndImages = null;
+    if (isLogin == 'false' || isLogin == null) {
+        // $('.ty_body_box').css('display','none');
+        document.getElementById('loginModule').style.width = '0';
+        document.getElementById('loginModule').style.height = '0';
+        getSealImage();
+    }
+    var signPageTitle = "\u9752\u6D77\u7701\u7EFC\u5408\u6267\u6CD5\u7CFB\u7EDF\u6587\u4E66\u7B7E\u7AE0\u4E13\u7528\u7CFB\u7EDF";
+    $('.title').html(signPageTitle)
+    var i = 0;
+    var sealLength = 0;
+    if (sealCodeAndImages != null) {
+        sealLength = sealCodeAndImages.length;
+    }
+    var sealImage = "";
+
+    function getSealImage() {
+        if (sealCodeAndImages != null) {
+            sealLength = sealCodeAndImages.length;
+            $('#total').html('/' + (sealLength));
+            $('#currentSeal').html(i + 1);
+        }
+        if (operType == 2) {
+            $.jBox.tip("正在加载中, 请稍等...", 'loading');
+            var data = {command: 101, code: 0, parameter: [sealType]};
+            data = JSON.stringify(data);
+            data = $.base64.encode(data);
+            var httpStart = document.location.protocol;
+            var clientUrl = "http:" === httpStart ? "http://127.0.0.1:36716" : "https://localhost.easysign.cn:36717";
+            var url = clientUrl + "?data=" + data;
+            $.ajax({
+                type: "GET",
+                async: false,
+                url: url,
+                dataType: "jsonp",
+                // jsonp: "callbackparam",// 传递给请求处理程序或页面的, 用以获得 jsonp 回调函数名的参数名(默认为: callback)
+                jsonpCallback: "success_jsonpCallback",// 自定义的 jsonp 回调函数名称, 默认为 jQuery 自动生成的随机函数名
+                success: function (datas) {
+                    console.log(datas);
+                    var msg = datas.msg;
+                    var error = datas.error;
+                    if (0 == error) {
+                        $.jBox.closeTip();
+                        var widthPx = datas.parameter[0];// 宽
+                        var heightPx = datas.parameter[1];// 高
+                        var imgBytes = datas.parameter[2];
+                        // console.log(imgBytes);
+                        sealImage = imgBytes;
+                        $('#sealList_seal_old').attr('src', "data:image/jpg;base64," + sealImage);
+                        $('#sealList_seal_old').attr('data-dpi', datas.parameter[3]);
+                    }
+                    else {
+                        $.jBox.tip("获取印章失败:", "error");
+                    }
+                },
+                error: function (XMLHttpRequest) {
+                    var responseText = XMLHttpRequest.responseText;
+                    var errMsg = $(responseText).find("h2").eq(0).text();
+                    $.jBox.tip(errMsg, "error");
+                }
+            });
+        } else {
+            sealImage = null;
+            // sealCodeAndImages  orgName
+            // console.log(sealCodeAndImages)
+            if (!sealCodeAndImages) return
+            $('#sealList_seal_old').attr('src', "data:image/jpg;base64," + sealCodeAndImages[0].sealImage);
+            sealImage = sealCodeAndImages[0].sealImage;
+            // console.log(sealCodeAndImages[i].sealImage);
+            $('#sealList_seal_old').attr('alt', sealCodeAndImages[0].orgName);
+            $('#sealList_seal_old').attr('title', sealCodeAndImages[0].orgName);
+            $('.orgName').html(sealCodeAndImages[0].orgName);
+            $('#sealList_seal_old').attr('data-code', sealCodeAndImages[0].sealCode);
+            var dpi = sealCodeAndImages[0].imageDpi;
+            imageDpi = dpi;
+            console.log(dpi, 'dpi')
+            if (dpi < 96) {
+                dpi = 96
+            }
+            $('#sealList_seal_old').attr('data-dpi', dpi);
+        }
+    }
+
+
+    function reSelectSeal() {
+        $.jBox.tip("正在加载中, 请稍等...", 'loading');
+        var data = {command: 101, code: 0, parameter: [sealType]};
+        data = JSON.stringify(data);
+        data = $.base64.encode(data);
+        var httpStart = document.location.protocol;
+        var clientUrl = "http:" === httpStart ? "http://127.0.0.1:36716" : "https://localhost.easysign.cn:36717";
+        var url = clientUrl + "?data=" + data;
+        $.ajax({
+            type: "GET",
+            async: false,
+            url: url,
+            dataType: "jsonp",
+            // jsonp: "callbackparam",// 传递给请求处理程序或页面的, 用以获得 jsonp 回调函数名的参数名(默认为: callback)
+            jsonpCallback: "success_jsonpCallback",// 自定义的 jsonp 回调函数名称, 默认为 jQuery 自动生成的随机函数名
+            success: function (datas) {
+                console.log(datas);
+                var msg = datas.msg;
+                var error = datas.error;
+                if (0 == error) {
+                    $.jBox.closeTip();
+                    var widthPx = datas.parameter[0];// 宽
+                    var heightPx = datas.parameter[1];// 高
+                    var imgBytes = datas.parameter[2];
+                    // console.log(imgBytes);
+                    sealImage = imgBytes;
+                    $('#sealList_seal_old').attr('src', "data:image/jpg;base64," + sealImage);
+                    $('#sealList_seal_old').attr('data-dpi', datas.parameter[3]);
+                }
+                else {
+                    $.jBox.tip("获取印章失败:", "error");
+                }
+            },
+            error: function (XMLHttpRequest) {
+                var responseText = XMLHttpRequest.responseText;
+                var errMsg = $(responseText).find("h2").eq(0).text();
+                $.jBox.tip(errMsg, "error");
+            }
+        });
+    }
+
+    $(".leftBtn").on("click", function (e) {
+        window.event ? window.event.cancelBubble = true : e.stopPropagation();
+        if (i <= 0) {
+            i = sealLength - 1
+            // console.log(i);
+        } else {
+            i--
+            //console.log(i);
+        }
+        $('#currentSeal').html(i + 1);
+        $('#sealList_seal_old').attr('src', "data:image/jpg;base64," + sealCodeAndImages[i].sealImage);
+        $('#sealList_seal_old').attr('alt', sealCodeAndImages[i].orgName);
+        $('#sealList_seal_old').attr('title', sealCodeAndImages[i].orgName);
+        $('.orgName').html(sealCodeAndImages[i].orgName);
+        $('#sealList_seal_old').attr('data-code', sealCodeAndImages[i].sealCode);
+        var dpi = sealCodeAndImages[i].imageDpi;
+
+        if (dpi < 96) {
+            dpi = 96
+        }
+        $('#sealList_seal_old').attr('data-dpi', dpi);
+    });
+    var index = -1;
+    var flag = true;
+
+    $(".rightBtn").on("click", function (e) {
+        window.event ? window.event.cancelBubble = true : e.stopPropagation();
+        if (i >= sealLength - 1) {
+            i = sealLength - 1;
+        } else {
+            i++;
+        }
+        $('#currentSeal').html(i + 1);
+        $('#sealList_seal_old').attr('src', "data:image/jpg;base64," + sealCodeAndImages[i].sealImage);
+        $('#sealList_seal_old').attr('alt', sealCodeAndImages[i].orgName);
+        $('#sealList_seal_old').attr('title', sealCodeAndImages[i].orgName);
+        $('.orgName').html(sealCodeAndImages[i].orgName);
+        $('#sealList_seal_old').attr('data-code', sealCodeAndImages[i].sealCode);
+        var dpi = sealCodeAndImages[i].imageDpi;
+
+        if (dpi < 96) {
+            dpi = 96
+        }
+        $('#sealList_seal_old').attr('data-dpi', dpi);
+    });
+
+
+    var timing, count = 60, isVerifySms = false, valid = true;
+
+    function sendSMS() {
+        if (!valid) return;
+        valid = false
+        var throttle = setTimeout(function () {
+            valid = true;
+            if ($('#mobile').val() == '') return $.jBox.tip("请输入手机号码！", 'error');
+            $.ajax({
+                type: "POST",
+                url: basePath + '/pdfShow/send/sms',
+                data: {viewId: viewId, mobile: telephone},
+                dataType: "json",
+                success: function (jsonData) {
+                    console.log(jsonData)
+                    clearTimeout(throttle)
+                    var data = JSON.parse(jsonData);
+                    if (data.code === '0') {
+                        $.jBox.tip('短信发送成功，请注意查收', 'success');
+                        $('#sendSms').attr('disabled', true)
+                        count = 60;
+                        $('#sendSms').text(count + "s后重新获取");
+                        timing = setInterval(function () {
+                            count--
+                            $('#sendSms').text(count + "s后重新获取");
+                            if (count === 0) {
+                                count = 10;
+                                clearInterval(timing);
+                                $('#sendSms').text('获取验证码');
+                                $('#sendSms').removeAttr('disabled');
+                            }
+                        }, 1000)
+                    } else {
+                        $.jBox.tip(data.msg, 'error');
+                    }
+                }
+            })
+        }, 2000);
+    };
+
+    if (dragSeal == 2) {
+        getSealImage()
+        document.getElementById("submitBtn").addEventListener("click", testSign);
+        // $('.chooseSeal').hide();
+        $('.sealInfoConp1').hide();
+        $('.sealInfoConp2').hide();
+    } else {
+        $(".chooseSeal").on('click', function () {
+            if (isSendSms && (smsStrongVerification || (!smsStrongVerification && telephone))) {
+                if (isVerifySms) return getSeal();
+                var str = '<div><input type=\'number\' readonly placeholder=\'请输入手机号码\' id=\'mobile\' value=\'' + telephone + '\'  /><button id=\'sendSms\' onclick=\'sendSMS()\'>获取验证码</button></button></div><div><input type=\'number\' placeholder=\'请输入短信验证码\' id=\'iptMsg\' /></div>'
+                $.jBox.confirm(str, "提示", function (v, h, f) {
+                    if (timing) clearInterval(timing);
+                    if ($('#iptMsg').val() != '') {
+                        $.ajax({
+                            type: "POST",
+                            url: basePath + '/pdfShow/get/sms/result',
+                            data: {viewId: viewId, smsCode: $('#iptMsg').val()},
+                            dataType: "json",
+                            success: function (jsonData) {
+                                console.log(jsonData)
+                                var data = JSON.parse(jsonData);
+                                if (data.code === '0') {
+                                    $.jBox.tip('短信验证成功', 'success');
+                                    isVerifySms = true;
+                                    getSeal();
+                                } else {
+                                    isVerifySms = false;
+                                    $.jBox.tip(data.msg, 'error');
+                                }
+                            }
+                        })
+                    } else {
+                        return
+                    }
+                }, {
+                    buttons: {"确认": true, "取消": false}
+                });
+            } else {
+                // var len = PageLocation.length
+                // if (limitSealTimes && addSealTimes !== -1) {
+                //     PageLocation.forEach(item => {
+                //         if (item == '') {
+                //             len--
+                //         }
+                //     })
+                //     if (len >= addSealTimes) {
+                //         return $.jBox.tip(`盖章数量已达上限${addSealTimes}次，无法添加新的印章`, 'error');
+                //     }
+                // }
+                getSeal();
+            }
+        });
+    }
+
+    function getSeal() {
+        var len = PageLocation.length
+        if (limitSealTimes && addSealTimes !== -1) {
+            PageLocation.forEach(item => {
+                if (item == '') {
+                    len--
+                }
+            })
+            if (len >= addSealTimes) {
+                return $.jBox.tip(`盖章数量已达上限${addSealTimes}次，无法添加新的印章`, 'error');
+            }
+        }
+        if (1 || flag) {
+            flag = false;
+            index++
+            //$('#submitBtn').css('display','inline-block')
+            // $('#sealList_seal').remove();
+            var images = new Image();  // 印章图片
+            var images1 = new Image(); // 删除按钮
+            //var scaleBtn = new Image(); // 缩放按钮
+            images1.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsQAAA7EAZUrDhsAAADxSURBVDhPpZNBCwFBFMdnjCIpR5Ti6OjriV0rRdbNxZGSUVqXLVI+BvFxxr43HtbODrW/2p15M/P/NTPbchXBMpCDV63aZr3uCAf+YbMJGOdCF7ADKYNoF0IN3AmUVqTc49qh52ONAoAmbBK9hivXea95CQCbRM8xtVgsnyOamAAwSSgM7TcJAUCSmT9Xh+M5NQwYBQAEy6WGKhbq2E8DP6OJ6+WObV4IdrvqvpGnKAbcMhwhDE/42L5OQkDhzzPTnZgkMYEpTKRJXgJbmDBJUOD0xz/DBEm8wRRrFLSaHbVabXHgH9brXSSpYD/j78zYAywsk296ZlfgAAAAAElFTkSuQmCC';
+            //scaleBtn.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABg0lEQVQ4jcWSsW4TQRCGv7PdoN1qdRuvlHIbEOkgFRIvkJKXsFwhKxGRUpggRYLCEmlOfolUiDxAKDAvADQrmiRasyeZSJblhhxF9uzz2a6ZZnf//f9/RjOTWKPHwA6rceh8GFQBa/Qb4H2NN25VxDmQAffAZ9bjE/AISIAukALtRkWcRrN3zoefdbXz4TtwGjlp1FAaZMAQ6ACZNTqpG0Qsi5xhvC8M/sayNppsEHeBAqCppJgDF86HXElxCbQj8W4ynY0AlBQ94KQUOx8KJcUY+LWt1NfAyPnwNWIvgH3g3PlQrLX3v0azDlijEyVFT0nBZDq7jthLJcUrJcVoMp2t8BvW6GNr9ONSzEO3B8DzCu9ZxBbTsUY/tUYfNZUUX4BcSXHF6qj6ZTYlxTeW02nHaXWBs1ZZSUX8EehVu+18KKzR3fjsxPM3QGKNLliu8gfnw/G2htUWKgfSchNT4AaYW6PfWqOfbBDvAf2YuUxIC/CAAXYjAeAP8KPmcVD5L+P2H+ebeEYZXif6AAAAAElFTkSuQmCC'
+            images.src = $('#sealList_seal_old').attr('src');
+            images.setAttribute("data-code", $('#sealList_seal_old').attr('data-code'));
+            images.setAttribute("data-dpi", $('#sealList_seal_old').attr('data-dpi'));
+            images.setAttribute('id', 'sealList_seals-' + index);
+            images1.setAttribute('id', 'ids' + index);
+            images1.setAttribute('onclick', 'deleteSeal(' + index + ')');
+            //scaleBtn.setAttribute('id', 'scaleId' + index);
+            //scaleBtn.setAttribute('onclick', 'scaleSeal(' + index + ')');
+            images.setAttribute('draggable', 'false');
+
+
+
+            var ele = document.createElement('div');
+            ele.setAttribute('id', 'sealList_seal-' + index);  // 2021-11-22
+            images.onload = function () {
+                var lastHeight = $('#sealList_seal_old').offset().top + $("#imgUl")[0].parentNode.scrollTop;
+                var realWidth = images.width * 96 / parseInt($('#sealList_seal_old').attr('data-dpi'));
+                var realHeight = images.height * 96 / parseInt($('#sealList_seal_old').attr('data-dpi'));
+                var gapHeight = parseInt($(".seal-con ul li").css("padding-top"));
+                var sealCon = $(".seal-con");
+                var imgUl = $('#imgUl')[0];
+                var currentHeight2 = imgUl.parentNode.scrollTop + sealCon.height() / 2;
+                var currentPageNum2 = getCurrentPageNum(currentHeight2);
+                var pageHeight = gapHeight;
+                // console.log('currentPageNum2=' + currentPageNum2)
+                for (var i = 1; i <= currentPageNum2; i++) {
+                    if (currentPageNum2 == i) {
+                        pageHeight = pageHeight + $("#currentPageNum_" + i).outerHeight(true) / 2
+                    } else {
+                        pageHeight = pageHeight + $("#currentPageNum_" + i).outerHeight(true) + gapHeight * 2
+                    }
+                }
+                var y1 = pageHeight - realHeight / 2
+                var left = (imgUl.clientWidth - $("#currentPageNum_" + currentPageNum2).width()) / 2
+                //console.log(left)
+                var x1 = ($("#currentPageNum_" + currentPageNum2).width() - realWidth) / 2
+                //console.log('y1=' + y1, 'x1=' + x1,$("#currentPageNum_" + currentPageNum2).width(),left,realWidth,currentPageNum2)
+                ele.setAttribute('realWidth', realWidth)
+                ele.setAttribute('realHeight', realHeight)
+                ele.setAttribute('scale', 1)
+                ele.setAttribute('style', 'position:absolute;zIndex: 1000;left:' + (x1 + left) + 'px;top:' + y1 + 'px;width:' + realWidth + 'px;height:' + realHeight + 'px;cursor:move;')
+                images.setAttribute('style', 'width:' + realWidth + 'px;height:' + realHeight + 'px;');
+                images1.setAttribute('style', 'width:16px;height:16px;');
+
+                if (sealType == 2) {
+                    var scaleBtn = new Image(); // 缩放按钮
+                    scaleBtn.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABg0lEQVQ4jcWSsW4TQRCGv7PdoN1qdRuvlHIbEOkgFRIvkJKXsFwhKxGRUpggRYLCEmlOfolUiDxAKDAvADQrmiRasyeZSJblhhxF9uzz2a6ZZnf//f9/RjOTWKPHwA6rceh8GFQBa/Qb4H2NN25VxDmQAffAZ9bjE/AISIAukALtRkWcRrN3zoefdbXz4TtwGjlp1FAaZMAQ6ACZNTqpG0Qsi5xhvC8M/sayNppsEHeBAqCppJgDF86HXElxCbQj8W4ynY0AlBQ94KQUOx8KJcUY+LWt1NfAyPnwNWIvgH3g3PlQrLX3v0azDlijEyVFT0nBZDq7jthLJcUrJcVoMp2t8BvW6GNr9ONSzEO3B8DzCu9ZxBbTsUY/tUYfNZUUX4BcSXHF6qj6ZTYlxTeW02nHaXWBs1ZZSUX8EehVu+18KKzR3fjsxPM3QGKNLliu8gfnw/G2htUWKgfSchNT4AaYW6PfWqOfbBDvAf2YuUxIC/CAAXYjAeAP8KPmcVD5L+P2H+ebeEYZXif6AAAAAElFTkSuQmCC'
+                    scaleBtn.setAttribute('id', 'scaleId' + index);
+                    scaleBtn.setAttribute('onclick', 'scaleSeal(' + index + ')');
+                    scaleBtn.setAttribute('style', 'position:absolute;right:0;top:100%;width:16px;height:16px;');
+                    ele.appendChild(scaleBtn)
+                    images1.setAttribute('style', 'position:absolute;left:0;top:100%;width:16px;height:16px;');
+                }
+                ele.appendChild(images)
+                ele.appendChild(images1)
+
+                $('#imgUl').append(ele);
+                bindSealDragNew(index, realWidth)
+
+                y1 = pageHeight + $("#currentPageNum_" + currentPageNum2).outerHeight(true) / 2 - y1 - realHeight / 2
+                x1 = x1 + realWidth / 2
+
+                let imageStr = $('#sealList_seal_old').attr('src').split('base64,')[1]
+                let imageDpi = $('#sealList_seal_old').attr('data-dpi')
+                let sealCode = $('#sealList_seal_old').attr('data-code')
+                PageLocation[index] = {
+                    x: x1,
+                    y: y1,
+                    pageNum: currentPageNum2,
+                    imageStr: imageStr,
+                    addType: 0,
+                    imageDpi: imageDpi,
+                    sealCode: sealCode
+                }
+            }
+        }
+    }
+
+    var dictype = "1";
+    var timeImage = null;
+    //1:公章 2:私章
+    if (sealType == 1 && timeImage != null) {
+        $('#sealList_date').attr('src', "data:image/jpg;base64," + timeImage);
+        $("#sealList_date").css("display", "inline-block");
+
+    }
+
+    $('#imgUl>img').after("<div style='width: 30px;height:30px;background: pink;position: absolute;left: -30px;'></div>")
+
+</script>
+<!--批量签章（多页签章）-->
+<script>
+    if (batchSign === '1') { // 多页签章
+        $('#batchSignBox').show()
+        $("#endPage").val(imgSize)
+    } else {
+        $('#batchSignBox').hide()
+    }
+    $('#isBatchSign').on('change', function (e) {
+        if ($('#isBatchSign').is(':checked')) {
+            $('.pageScope').show()
+        } else {
+            $('.pageScope').hide()
+        }
+    })
+</script>
+<!--登录功能-->
+<script>
+
+
+    // var account=null;
+    // $('.pw_input_disabled').val(account)
+    var sealCodeAndImages;
+
+
+    //点击确定登录按钮
+    $('.pw_queding').on("click", function () {
+        $.jBox.tip("正在加载中, 请稍等...", 'loading');
+        var password = $('.pw_input_value').val()
+        var account = $('.pw_input_disabled').val()
+        var dataLogin = {account: account, password: password, viewId: viewId, appId: appId};   //参数
+        $.ajax({
+            type: "POST",
+            async: false,
+            url: basePath + '/pdfShow/get/seal/list',
+            data: dataLogin,
+            dataType: "json",
+            success: function (datas) {
+                datas = JSON.parse(datas)
+                var msg = datas.MSG;
+                var code = datas.CODE;
+                if (code == 0) {
+                    sealCodeAndImages = datas.sealCodeAndImages
+                    $.jBox.closeTip();
+                    $('.ty_body_box').hide()
+                    getSealImage()
+                }
+                else {
+                    $.jBox.tip(msg, "error")
+                }
+            },
+            error: function (XMLHttpRequest) {
+                var responseText = XMLHttpRequest.responseText;
+                console.log(responseText)
+            }
+        });
+    })
+
+</script>
+<!--fixed固定栏-->
+<script>
+    var page = 1;//当前页数
+
+    var imgUl = $('#imgUl')[0];
+    var sealCon = $('.seal-con')[0];
+    sealCon.onscroll = function () {
+        var currentHeight = imgUl.parentNode.scrollTop + sealCon.clientHeight / 2;
+        var currentPageNum = getCurrentPageNum(currentHeight);
+        page = currentPageNum;
+        getOtherImg()
+        $('.cPage input').val(page)
+        $('.cPage span').text(page + '/' + imgSize)
+        if (page <= 1) {
+            $(".arrowL").attr("src", "/H5PDF/myImg/img/arrowLeft.png")
+        } else {
+            $(".arrowL").attr("src", "/H5PDF/myImg/img/arrowLeft_active.png")
+        }
+        if (page >= imgSize) {
+            $(".arrowR").attr("src", "/H5PDF/myImg/img/arrowRight.png")
+        } else {
+            $(".arrowR").attr("src", "/H5PDF/myImg/img/arrowRight_active.png")
+        }
+    }
+    $('.cPage input').val(page)
+    $('.cPage span').text(page + '/' + imgSize)
+    //上一页
+    $(".arrowL").on("click", function () {
+        var sealCon = $('.seal-con');
+
+        if (page <= 1) {
+            $(".arrowL").attr("src", "/H5PDF/myImg/img/arrowLeft.png")
+            return;
+        }
+        page--
+        console.log(page)
+        $(".arrowL").attr("src", "/H5PDF/myImg/img/arrowLeft_active.png")
+        var that = $("#img_" + page);
+        var top = that.offset().top + sealCon.scrollTop() - sealCon.offset().top
+        sealCon.animate({scrollTop: top}, 1000);
+        $('.cPage input').val(page)
+        $('.cPage span').text(page + '/' + imgSize)
+    });
+    //下一页
+    $(".arrowR").on("click", function () {
+        var sealCon = $('.seal-con');
+        console.log(page, imgSize)
+        if (page >= imgSize) {
+            $(".arrowR").attr("src", "/H5PDF/myImg/img/arrowRight.png")
+            return;
+        }
+        page++
+        $(".arrowR").attr("src", "/H5PDF/myImg/img/arrowRight_active.png")
+        var that = $("#img_" + page);
+        var top = that.offset().top + sealCon.scrollTop() - sealCon.offset().top
+        sealCon.animate({scrollTop: top}, 1000);
+        $('.cPage input').val(page)
+        $('.cPage span').text(page + '/' + imgSize)
+    });
+    // 全屏
+    $(".fullScreen").toggle(function () {
+        $(".seal-con").siblings().css("display", 'none')
+    }, function () {
+        $(".seal-con").siblings().css("display", 'block')
+        $(".dateShow").css("display", 'none')
+        $(".textShow").css("display", 'none')
+        $(".ty_body").css("display", 'none')
+        $(".selecQitSeal").css("display", 'none')
+    })
+
+
+</script>
+<!--文本批注-->
+<script>
+    var textImage = ""
+    $('.dateImg').on('click', function () {
+        $(".dateShow").css("display", "block");
+    })
+    $('.dateHide').on('click', function () {
+        $(".dateShow").css("display", "none");
+    })
+    //文本批注
+    $('.textImg').on('click', function () {
+        $(".textShow").css("display", "block");
+    })
+    $('.textHide').on('click', function () {
+        $(".textShow").css("display", "none");
+    })
+    var textColor = "black"
+    //选择文本批注颜色
+    $("#getTextColor").on('click', 'div', function () {
+        var $this = this;
+        var $color = $($this).attr('data_color');
+        if ($color == 'ff0000') {
+            $($this).addClass('redColor').siblings('div').removeClass('grayColor').removeClass('blueColor');
+            textColor = "red"
+        } else if ($color == '000000') {
+            $($this).addClass('grayColor').siblings('div').removeClass('redColor').removeClass('blueColor');
+            textColor = "black"
+        } else if ($color == '009DE1') {
+            $($this).addClass('blueColor').siblings('div').removeClass('redColor').removeClass('grayColor');
+            textColor = "blue"
+        }
+    });
+    //选择文本批注字号
+    $(".plusT").on("click", function () {
+        $('#fontSizeT').val(parseInt($('#fontSizeT').val()) + 1);
+        $('.textAnnotation-iptText textarea').css('fontSize', (parseInt($('#fontSizeT').val()) + 1) / 100 + 'rem')
+    })
+    $(".reduceT").on("click", function () {
+        if (parseInt($('#fontSizeT').val()) - 1 < 10) return false
+        $('#fontSizeT').val(parseInt($('#fontSizeT').val()) - 1);
+        $('.textAnnotation-iptText textarea').css('fontSize', (parseInt($('#fontSizeT').val()) - 1) / 100 + 'rem')
+    })
+
+    $('#textConfirm').on("click", function () {
+        var textInfo = $('#textarea').val()
+        var textSize = $('#fontSizeT').val();
+        var textScale = '1';
+        if (textInfo == "") {
+            $.jBox.tip("请输入文本批注！", 'error');
+            return false;
+        }
+        <!-- var textlen = $("#textarea").val().length; -->
+        <!-- if (textlen > 10) { -->
+            <!-- $.jBox.tip("已超过十个字符！", 'error'); -->
+            <!-- return false; -->
+        <!-- } -->
+        $.ajax({
+            type: 'POST',
+            url: basePath + '/pdfShow/create/text/image',
+            data: {textInfo: textInfo, textColor: textColor, textSize: textSize, textScale: textScale},
+            dataType: 'json',
+            success: function (res) {
+                res = JSON.parse(res);
+                console.log(res)
+                if (res.CODE === '0') {
+                    getPostil('data:image/png;base64,' + res.data, res.width, res.height)
+                    return
+                    textImage = res.data
+                    $('#text_seal_M').attr('src', 'data:image/png;base64,' + textImage);
+                    $('#text_seal_M').css('display', 'block');
+                    // $('#text_seal_M').attr('dragable', 'true');
+                    $('#text_seal_M').css({'width': res.width + 'px', 'height': res.height + 'px'});
+                    var lastHeight = $('#sealList_seal_old').offset().top + $("#imgUl")[0].parentNode.scrollTop;
+                    // $('#text_seal_M').attr('style','position:absolute;left:0;top:'+lastHeight+'px;')/
+                } else {
+                    $.jBox.tip("网络错误，请重新操作！", 'error');
+                }
+            }
+        })
+    })
+    $('#textClear').on("click", function () {
+        $('#textarea').val('')
+    })
+
+
+</script>
+<!--日期选择器-->
+<script charset="UTF-8">
+    $(function () {
+        //日期批注
+        function formatDate(date) {
+            var myyear = date.getFullYear()
+            var mymonth = date.getMonth() + 1
+            var myweekday = date.getDate()
+            if (mymonth < 10) {
+                mymonth = '0' + mymonth
+            }
+            if (myweekday < 10) {
+                myweekday = '0' + myweekday
+            }
+            return (myyear + '-' + mymonth + '-' + myweekday)
+        }
+
+
+        var dateColor = "black"
+        //选择日期批注颜色
+        $("#getColor").on('click', 'div', function () {
+            var $this = this;
+            var $color = $($this).attr('data_color');
+            if ($color == 'ff0000') {
+                $($this).addClass('redColor').siblings('div').removeClass('grayColor').removeClass('blueColor');
+                dateColor = "red"
+            } else if ($color == '000000') {
+                $($this).addClass('grayColor').siblings('div').removeClass('redColor').removeClass('blueColor');
+                dateColor = "black"
+            } else if ($color == '009DE1') {
+                $($this).addClass('blueColor').siblings('div').removeClass('redColor').removeClass('grayColor');
+                dateColor = "blue"
+            }
+        });
+        //选择日期批注字号
+        $(".plus").on("click", function () {
+            $('#fontSizeS').val(parseInt($('#fontSizeS').val()) + 1);
+            $('.textAnnotation-iptText textarea').css('fontSize', (parseInt($('#fontSizeS').val()) + 1) / 100 + 'rem')
+        })
+        $(".reduce").on("click", function () {
+            if (parseInt($('#fontSizeS').val()) - 1 < 10) return false
+            $('#fontSizeS').val(parseInt($('#fontSizeS').val()) - 1);
+            $('.textAnnotation-iptText textarea').css('fontSize', (parseInt($('#fontSizeS').val()) - 1) / 100 + 'rem')
+        })
+
+        $("#datepicker").datepicker({
+            dateFormat: 'yy-mm-dd',
+            changeMonth: true,
+            changeYear: true,
+            //onSelect: gotoDate //选择日期后执行的操作
+        })
+
+        $.datepicker.setDefaults($.datepicker.regional['zh-CN']);
+        $("#format").on("change", function () {  //下拉选择日期样式
+            $("#datepicker").datepicker("option", "dateFormat", $(this).val());
+        });
+        // JS给select赋值
+        $("#format").val('yy  mm  dd');
+       // 触发change事件
+        $("#format").trigger("change");
+
+        $("#dateBtn").on("click", function () {
+
+            var textColor = dateColor
+            var textSize = $('#fontSizeS').val()
+            var textScale = "1"
+            var textInfo = $("#datepicker").val()
+            if (textInfo == "") {
+                $.jBox.tip("请选择日期批注！", 'error');
+                return false;
+            }
+            $.ajax({
+                type: 'POST',
+                url: basePath + '/pdfShow/create/text/image',
+                data: {textInfo: textInfo, textColor: textColor, textSize: textSize, textScale: textScale},
+                dataType: 'json',
+                success: function (res) {
+                    res = JSON.parse(res);
+                    console.log(res)
+                    if (res.CODE === '0') {
+                        getPostil('data:image/png;base64,' + res.data, res.width, res.height)
+                        // bindDateSeal('data:image/png;base64,' + res.data, res.width, res.height)
+                        return
+
+                        $('#sealList_date').attr('src', 'data:image/png;base64,' + res.data);
+                        $('#sealList_date').css('display', 'block');
+                        // $('#sealList_date').attr('dragable', 'true');
+                        $('#sealList_date').css({'width': res.width + 'px', 'height': res.height + 'px'});
+                        var lastHeight = $('#sealList_seal_old').offset().top + $("#imgUl")[0].parentNode.scrollTop;
+                        // $('#sealList_date').attr('style','position:absolute;left:0;right:0;top:'+lastHeight+'px;')
+                    } else {
+                        $.jBox.tip("网络错误，请重新操作！", 'error');
+                    }
+                }
+            })
+        })
+
+    });
+
+    //日期汉化
+    jQuery(function ($) {
+        $.datepicker.regional['zh-CN'] = {
+            closeText: '关闭',
+            prevText: '<上月',
+            nextText: '下月>',
+            currentText: '今天',
+            monthNames: ['一月', '二月', '三月', '四月', '五月', '六月',
+                '七月', '八月', '九月', '十月', '十一月', '十二月'],
+            monthNamesShort: ['一', '二', '三', '四', '五', '六',
+                '七', '八', '九', '十', '十一', '十二'],
+            dayNames: ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'],
+            dayNamesShort: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+            dayNamesMin: ['日', '一', '二', '三', '四', '五', '六'],
+            weekHeader: '周',
+            dateFormat: 'yy-mm-dd',
+            firstDay: 1,
+            isRTL: false,
+            showMonthAfterYear: true,
+            yearSuffix: '年'
+        };
+        $.datepicker.setDefaults($.datepicker.regional['zh-CN']);
+    });
+
+
+</script>
+</body>
+</html>
+
