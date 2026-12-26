@@ -38,16 +38,21 @@ export function derive(state) {
   const sim = state.mode === "simulation";
   const brigade = sim ? boot.simBrigade : boot.realBrigade;
   const meta = (name) =>
-    brigade.officers.find((o) => o.name === name) || brigade.officers[0] || { name, cardNo: "-", rank: "执法人员" };
+    brigade.officers.find((o) => o.name === name)
+    || (name ? { name, cardNo: "-", rank: "执法人员" } : brigade.officers[0]);
   const offMain = meta(form.mainOfficer);
   const offSub = meta(form.subOfficer);
   const mainSigner = sim ? form.mainSignerOverride : offMain.name;
   const subSigner = sim ? form.subSignerOverride : offSub.name;
   const recorder = form.recorderRole === "sub" ? offSub.name : offMain.name;
   const signing = boot.credentialsStatus?.signing || {};
-  const verified = signing.verified || [];
-  const custom = signing.customOfficers || [];
-  const hasCa = (n) => verified.some((v) => v.officer === n) || custom.includes(n);
+  const verified = [
+    ...(signing.verified || []),
+    ...(signing.customOfficers || [])
+      .filter((name) => !(signing.verified || []).some((v) => v.officer === name))
+      .map((name) => ({ officer: name, account: "本机已绑定" }))
+  ];
+  const hasCa = (n) => verified.some((v) => v.officer === n);
   const total = Math.round(form.roadDamageList.reduce((s, r) => s + Number(r.roadLcPrice || 0) * Number(r.quantity || 0), 0) * 100) / 100;
   const sessions = boot.sessionStatuses || {};
   const loginAccount = sim ? "韵家口高大" : form.mainOfficer;
@@ -66,12 +71,12 @@ export function derive(state) {
     proof: photos + scene + sketch > 0
   };
   return {
-    sim, brigade, offMain, offSub, mainSigner, subSigner, recorder, verified, mainCa, subCa,
+    sim, brigade, offMain, offSub, mainSigner, subSigner, recorder, verified, hasCa, mainCa, subCa,
     total, upper: toChineseCurrency(total), loginAccount, photos, scene, sketch, missingParty, done,
     online: Boolean(sessions[loginAccount]?.hasCachedToken),
     leaderOnline: Boolean(sessions["史正健"]?.hasCachedToken),
     recorderSeal: form.recorderRole === "sub" ? subSigner : mainSigner,
-    ready: crewOk && missingParty.length === 0 && form.roadDamageList.length > 0,
+    ready: crewOk && Boolean(form.afsj && form.acceptTime && form.afdd) && missingParty.length === 0 && form.roadDamageList.length > 0,
     phase: state.running && state.runKind === "prepare" ? "running" : state.runError ? "error" : state.result ? "done" : "idle"
   };
 }
@@ -180,7 +185,8 @@ function officer(state, v, slot) {
       <label class="officer-pick">
         <span class="sr-only">选择${isMain ? "主办人" : "协办人"}</span>
         <select class="officer-select" data-bind="${bind}">
-          ${v.brigade.officers.map((o) => `<option value="${esc(o.name)}" ${state.form[bind] === o.name ? "selected" : ""}>${esc(o.name)}${o.hasCaSeal === false ? "（待绑 CA）" : ""}</option>`).join("")}
+          ${v.brigade.officers.some((o) => o.name === state.form[bind]) ? "" : `<option value="${esc(state.form[bind])}" selected>${esc(state.form[bind])}${ok ? "" : "（待绑 CA）"}</option>`}
+          ${v.brigade.officers.map((o) => `<option value="${esc(o.name)}" ${state.form[bind] === o.name ? "selected" : ""}>${esc(o.name)}${v.hasCa(o.name) || o.hasCaSeal ? "" : "（待绑 CA）"}</option>`).join("")}
         </select>
       </label>
       <p class="officer-meta">${esc(off.rank || "执法人员")}<span class="num">${esc(off.cardNo)}</span></p>
@@ -562,10 +568,10 @@ function sheetsGrid(state, v) {
     <ol class="sheets" data-key="sheets">
       ${MANIFEST.map((m, i) => {
         const doc = docs?.[i];
-        const produced = state.runKind === "prepare" && (state.running || state.runError) && state.progressStep > m.step;
-        const done = Boolean(doc) || produced;
-        const active = !done && state.running && state.runKind === "prepare" && state.progressStep === m.step;
-        const failed = !done && state.runError && state.progressStep === m.step;
+        const docState = state.runKind === "prepare" ? state.docStates[i] : "";
+        const done = Boolean(doc) || docState === "done";
+        const active = !done && state.running && docState === "active";
+        const failed = !done && state.runError && docState === "active";
         const party = doc ? doc.partyHandSignRequired : m.party;
         const seals = doc
           ? (doc.placements?.length ? doc.placements.map((p) => `${p.role}：${p.sealName.replace("青海省交通运输综合行政执法西宁高速支队韵家口大队", "大队")}`).join("；") : "不盖执法章")
@@ -618,12 +624,14 @@ function theatre(state, v) {
       <div class="meter"><i style="transform:scaleX(${step / (state.progressTotal || 1)})"></i></div>`;
     foot = logList(state);
   } else if (v.phase === "error") {
-    const filed = state.logs.map((l) => l.detail.match(/立案成功：(.+?)\s*\(caseId/)?.[1]).find(Boolean);
+    const note = state.runCaseRef
+      ? `案件已在系统立案（${esc(state.runCaseRef)}）。保持案情信息不变再次点击办案，会从中断处继续，不会重复立案。`
+      : state.runErrorCode === "FILING_UNKNOWN" ? "是否已立案尚不确定，请先到办案系统核对。" : "尚未立案，可返回修改后重试。";
     head = `
       <div class="theatre-title is-error" role="alert">
         <p>办案在第 ${step} 步中断</p>
         <h2>${esc(state.runError)}</h2>
-        <span>${filed ? `案件已在系统立案（${esc(filed)}）。再次办案会新建案件，请先到系统核对。` : "尚未立案，可返回修改后重试。"}</span>
+        <span>${note}</span>
       </div>`;
     foot = `${logList(state)}<div class="actions"><button type="button" class="go" data-action="dismiss-error">返回录入</button></div>`;
   } else {
@@ -667,7 +675,8 @@ function loginModal(state) {
   const history = state.boot?.credentialsStatus?.loginHistory || [];
   const savedUsers = state.boot?.credentialsStatus?.savedUsers || [];
   const savedSet = new Set(savedUsers);
-  const names = [...new Set([...savedUsers, ...history.map((h) => h.username)])].slice(0, 10);
+  const allNames = [...new Set([...savedUsers, ...history.map((h) => h.username)])];
+  const names = (m.target === "leader" ? allNames.filter((n) => n === "史正健") : allNames).slice(0, 10);
   const recent = names.map((name) => history.find((h) => h.username === name) || { username: name });
   return modal("m-login", m.role || "执法系统登录", "close-login-modal", `
     <div class="modal-body">
@@ -685,7 +694,7 @@ function loginModal(state) {
         </div>
       </form>
       ${recent.length ? `<h3>历史登录 / 已保存账号 <small>点击填入账号</small></h3>
-      <ul class="login-history">${recent.map((h) => `<li><button type="button" class="ghost-btn small" data-action="pick-login-user" data-user="${esc(h.username)}" ${m.busy ? "disabled" : ""}><b>${esc(h.username)}</b><small>${savedSet.has(h.username) ? "已保存凭据 · " : ""}${h.lastLoginAt ? esc(new Date(h.lastLoginAt).toLocaleString()) : ""}${h.organName ? ` · ${esc(h.organName)}` : ""}</small></button></li>`).join("")}</ul>` : `<p class="inline-note">暂无历史登录记录。</p>`}
+      <ul class="login-history">${recent.map((h) => `<li><button type="button" class="ghost-btn small" data-pick-user="${esc(h.username)}" ${m.busy ? "disabled" : ""}><b>${esc(h.username)}</b><small>${savedSet.has(h.username) ? "已保存凭据 · " : ""}${h.lastLoginAt ? esc(new Date(h.lastLoginAt).toLocaleString()) : ""}${h.organName ? ` · ${esc(h.organName)}` : ""}</small></button></li>`).join("")}</ul>` : `<p class="inline-note">暂无历史登录记录。</p>`}
     </div>`, "narrow");
 }
 

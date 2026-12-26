@@ -8,7 +8,7 @@ import "@fontsource/barlow-condensed/700.css";
 import "@fontsource/barlow-condensed/800.css";
 import "./styles.css";
 import morphdom from "morphdom";
-import { appView, derive, loadingView, MANIFEST, STEPS } from "./views.js";
+import { appView, derive, loadingView, STEPS } from "./views.js";
 import { nowFormatted, readFileAsDataUrl } from "./format.js";
 import { previewApi } from "./preview-api.js";
 
@@ -22,6 +22,7 @@ async function callApi(method, payload) {
     const err = new Error(res.__deskError.message || "操作失败");
     err.code = res.__deskError.code || "ERROR";
     if (res.__deskError.username) err.username = res.__deskError.username;
+    if (res.__deskError.caseRef) err.caseRef = res.__deskError.caseRef;
     throw err;
   }
   return res;
@@ -76,6 +77,9 @@ const state = {
   running: false,
   runKind: "",
   runError: "",
+  runErrorCode: "",
+  runCaseRef: "",
+  docStates: {},
   archiveError: "",
   progressStep: 0,
   progressTotal: 14,
@@ -238,15 +242,35 @@ function promptLoginFor(error, onSuccess) {
   });
 }
 
-/** 谁登录谁就是本案主办人，避免登录了曹福泰但界面和后续办案仍用段小燕。 */
-function applyLoggedInOfficer(username) {
+/** 谁登录谁就是本案主办人，并根据账号所属机构自动对齐正式/模拟模式，避免模式错位。 */
+function applyLoggedInOfficer(username, organId = "") {
   const name = String(username || "").trim();
   if (!name) return;
+  const simBrigade = state.boot?.simBrigade;
+  const realBrigade = state.boot?.realBrigade;
+  const isSimAccount = (organId && organId === simBrigade?.organId)
+    || (!organId && (simBrigade?.officers || []).some((o) => o.name === name));
+  if (isSimAccount) {
+    state.mode = "simulation";
+    const simOfficers = (simBrigade?.officers || []).map((o) => o.name);
+    state.form.mainOfficer = simOfficers.includes(name) ? name : (simOfficers[0] || "韵家口高大");
+    const others = simOfficers.filter((n) => n !== state.form.mainOfficer);
+    if (!simOfficers.includes(state.form.subOfficer) || state.form.subOfficer === state.form.mainOfficer) {
+      state.form.subOfficer = others[0] || "韵家口高大1";
+    }
+    return;
+  }
+  if (state.mode === "simulation") {
+    state.mode = "official";
+  }
   const previous = state.form.mainOfficer;
+  const realOfficers = (realBrigade?.officers || []).map((o) => o.name);
   state.form.mainOfficer = name;
-  if (state.form.subOfficer === name) {
-    const others = (state.boot?.realBrigade?.officers || []).map((o) => o.name).filter((n) => n !== name);
-    state.form.subOfficer = previous && previous !== name ? previous : (others[0] || state.form.subOfficer);
+  const others = realOfficers.filter((n) => n !== name);
+  if (!realOfficers.includes(state.form.subOfficer) || state.form.subOfficer === name) {
+    state.form.subOfficer = (previous && previous !== name && realOfficers.includes(previous))
+      ? previous
+      : (others[0] || state.form.subOfficer);
   }
 }
 
@@ -269,7 +293,7 @@ async function login({ username: rawUsername, password: rawPassword } = {}) {
   try {
     result = await callApi("loginAccount", { username, password });
     state.boot = await callApi("getBootstrap");
-    if (target === "main") applyLoggedInOfficer(result?.username || username);
+    if (target === "main") applyLoggedInOfficer(result?.username || username, result?.organId || "");
     success = true;
   } catch (err) {
     if (state.loginModal) {
@@ -307,7 +331,7 @@ async function reuseSession(username, target = "main") {
   try {
     const result = await callApi("loginAccount", { username, password: "" });
     state.boot = await callApi("getBootstrap");
-    if (target === "main") applyLoggedInOfficer(result?.username || username);
+    if (target === "main") applyLoggedInOfficer(result?.username || username, result?.organId || "");
     toast(result?.reused ? `已复用「${username}」的有效会话` : `「${username}」登录成功`, "ok");
   } catch (err) {
     if (err.code === "INVALID_CREDENTIAL" || /密码/.test(err.message)) needLogin = true;
@@ -337,6 +361,8 @@ function validate() {
     document.querySelector(`[aria-invalid="true"]`)?.focus();
     return false;
   };
+  const missingScene = ["afdd", "afsj", "acceptTime"].filter((k) => !String(f[k] || "").trim());
+  if (missingScene.length) return fail("请完整填写案发地点、案发时间与受案时间。", "scene", missingScene);
   if (v.missingParty.length) return fail("请完整填写当事人姓名、身份证号、联系电话、住址与肇事车牌号。", "party", v.missingParty);
   if (!f.roadDamageList.length) return fail("请至少选择一项损坏公路路产。", "loss", ["roadDamageList"]);
   if (!v.sim && f.mainOfficer === f.subOfficer) return fail("行政执法须至少两名执法人员，主办与协办不能为同一人。", "crew");
@@ -350,7 +376,7 @@ async function runPrepare() {
   if (state.running || !validate()) return;
   const { loginAccount, recorder } = runContext();
   Object.assign(state, {
-    running: true, runKind: "prepare", runError: "", logs: [], progressStep: 0, progressTotal: 14,
+    running: true, runKind: "prepare", runError: "", runErrorCode: "", runCaseRef: "", docStates: {}, logs: [], progressStep: 0, progressTotal: 14,
     result: null, archiveResult: null, archiveError: "", invalid: new Set()
   });
   render();
@@ -361,7 +387,7 @@ async function runPrepare() {
     state.boot = await callApi("getBootstrap");
   } catch (err) {
     if (err.code === "LOGIN_REQUIRED") loginPrompt = err;
-    else state.runError = err.message;
+    else Object.assign(state, { runError: err.message, runErrorCode: err.code, runCaseRef: err.caseRef || "" });
   } finally {
     state.running = false;
     render();
@@ -439,6 +465,21 @@ async function saveSigningAccount() {
   }
 }
 
+function pickLoginUser(v) {
+  if (!v || !state.loginModal || state.loginModal.busy) return;
+  state.loginModal.username = v;
+  state.loginModal.error = "";
+  render();
+  const usernameInput = document.querySelector("#loginUsername");
+  if (usernameInput) usernameInput.value = v;
+  const savedSet = new Set(state.boot?.credentialsStatus?.savedUsers || []);
+  if (savedSet.has(v)) {
+    login({ username: v, password: "" });
+    return;
+  }
+  document.querySelector("#loginPassword")?.focus();
+}
+
 const actions = {
   "mode-official": () => switchMode("official"),
   "mode-sim": () => switchMode("simulation"),
@@ -450,20 +491,6 @@ const actions = {
     openLoginModal({ username: "史正健", role: "审批会话登录", target: "leader" });
   },
   "close-login-modal": closeLoginModal,
-  "pick-login-user": (v) => {
-    if (!state.loginModal || state.loginModal.busy) return;
-    state.loginModal.username = v;
-    state.loginModal.error = "";
-    render();
-    const usernameInput = document.querySelector("#loginUsername");
-    if (usernameInput) usernameInput.value = v;
-    const savedSet = new Set(state.boot?.credentialsStatus?.savedUsers || []);
-    if (savedSet.has(v)) {
-      login({ username: v, password: "" });
-      return;
-    }
-    document.querySelector("#loginPassword")?.focus();
-  },
   "open-signing-modal": () => { state.signingModal = true; render(); },
   "close-signing-modal": () => { state.signingModal = false; render(); },
   "open-archive": () => { state.archiveOpen = true; render(); },
@@ -486,12 +513,15 @@ const actions = {
   "prev": () => goStep(state.step - 1),
   "run-prepare": runPrepare,
   "run-archive": runArchive,
-  "dismiss-error": () => { state.runError = ""; state.progressStep = 0; render(); },
+  "dismiss-error": () => {
+    Object.assign(state, { runError: "", runErrorCode: "", runCaseRef: "", docStates: {}, progressStep: 0 });
+    render();
+  },
   "export-pdfs": exportPdfs,
   "reset-case": () => {
     Object.assign(state.form, emptyCase());
     Object.assign(state, {
-      result: null, archiveResult: null, archiveError: "", runError: "", logs: [], progressStep: 0,
+      result: null, archiveResult: null, archiveError: "", runError: "", runErrorCode: "", runCaseRef: "", docStates: {}, logs: [], progressStep: 0,
       searchQuery: "", tab: "notice", invalid: new Set(), step: 0, direction: "back"
     });
     render();
@@ -503,6 +533,7 @@ const actions = {
 
 /** [data attribute, handler] pairs, matched against the clicked element or its ancestors. */
 const clicks = [
+  ["data-pick-user", pickLoginUser],
   ["data-action", (v) => actions[v]?.()],
   ["data-goto", (v) => goStep(Number(v))],
   ["data-tab", (v) => { state.tab = v; render(); }],
@@ -642,14 +673,14 @@ function thud() {
 async function bootstrap() {
   render();
   api().onProgress((entry) => {
-    const before = state.progressStep;
+    if (entry.docState) state.docStates[entry.docIndex] = entry.docState;
     state.progressStep = entry.step ?? state.progressStep;
     state.progressTotal = entry.totalSteps ?? state.progressTotal;
     state.logs.push(entry);
     render();
     const log = document.querySelector("#telemetryConsole");
     if (log) log.scrollTop = log.scrollHeight;
-    if (state.runKind === "prepare" && MANIFEST.some((d) => d.step >= before && d.step < state.progressStep)) thud();
+    if (entry.docState === "done") thud();
   });
   try {
     state.boot = await callApi("getBootstrap");

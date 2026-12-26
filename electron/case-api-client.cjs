@@ -1,6 +1,7 @@
 "use strict";
 
-const crypto = require("node:crypto");
+const { fetch, encodeMultipart } = require("./http.cjs");
+const { decryptSm4EcbBuffer } = require("./sm4.cjs");
 
 const DEFAULT_API_BASE = "http://110.167.233.72:9000";
 const DEFAULT_WEB_ORIGIN = "http://110.167.233.70:8084";
@@ -9,9 +10,7 @@ const SM4_STATIC_KEY = Buffer.from("36769db0e5c6530c", "utf8");
 function decryptSm4Ecb(cipherBase64) {
   if (typeof cipherBase64 !== "string" || !cipherBase64.trim()) return cipherBase64;
   const cleaned = cipherBase64.replace(/''/g, "");
-  const decipher = crypto.createDecipheriv("sm4-ecb", SM4_STATIC_KEY, null);
-  let text = decipher.update(cleaned, "base64", "utf8");
-  text += decipher.final("utf8");
+  const text = decryptSm4EcbBuffer(Buffer.from(cleaned, "base64"), SM4_STATIC_KEY).toString("utf8");
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
   try {
     return JSON.parse(text);
@@ -31,6 +30,14 @@ function toFormUrlEncoded(payload = {}) {
     }
   }
   return params.toString();
+}
+
+function isAuthFailureError(error) {
+  if (!error) return false;
+  const code = Number(error.code);
+  if ([-1, 401, 403, 400000].includes(code)) return true;
+  const msg = String(error.message || "");
+  return /^HTTP (401|403)\b/.test(msg) || /token\s*无效|登录.*失效|被迫下线|重新登录|鉴权失败/i.test(msg);
 }
 
 function createCaseApiClient({ apiBase = DEFAULT_API_BASE, webOrigin = DEFAULT_WEB_ORIGIN } = {}) {
@@ -109,17 +116,15 @@ function createCaseApiClient({ apiBase = DEFAULT_API_BASE, webOrigin = DEFAULT_W
   }
 
   async function uploadCaseFile(token, { buffer, fileName, mimeType = "image/jpeg", caseId = "", category = "证据", docId = "" }) {
-    const form = new FormData();
-    const blob = new Blob([buffer], { type: mimeType });
-    form.append("file", blob, fileName || "evidence.jpg");
-    if (caseId) form.append("caseId", caseId);
-    if (docId) form.append("docId", docId);
-    if (category) form.append("category", category);
+    const form = encodeMultipart(
+      { caseId, docId, category },
+      { field: "file", fileName: fileName || "evidence.jpg", mimeType, buffer }
+    );
 
     const res = await fetch(`${apiBase}/case/sys/file/uploadCommon?time=${Date.now()}`, {
       method: "POST",
-      headers: authHeaders(token),
-      body: form
+      headers: authHeaders(token, { "Content-Type": form.contentType }),
+      body: form.body
     });
     if (!res.ok) throw new Error(`文件上传失败 HTTP ${res.status}`);
     const json = await res.json();
@@ -141,8 +146,9 @@ function createCaseApiClient({ apiBase = DEFAULT_API_BASE, webOrigin = DEFAULT_W
       if (userInfo && userInfo.organId) params.organId = userInfo.organId;
       await get(token, "/case/doc/caseBasicInfo/queryCaseBasicInfoListPage", params);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (isAuthFailureError(error)) return false;
+      throw error;
     }
   }
 
@@ -201,5 +207,6 @@ module.exports = {
   DEFAULT_WEB_ORIGIN,
   decryptSm4Ecb,
   toFormUrlEncoded,
+  isAuthFailureError,
   createCaseApiClient
 };

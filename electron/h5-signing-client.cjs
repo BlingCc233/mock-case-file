@@ -1,6 +1,7 @@
 "use strict";
 
 const { URLSearchParams } = require("node:url");
+const { fetch } = require("./http.cjs");
 const {
   PDF_PT_WIDTH,
   PDF_PT_HEIGHT,
@@ -41,7 +42,12 @@ function parseUploadPageHtml(html, signingOrigin = DEFAULT_SIGNING_ORIGIN) {
   return { viewId, appId, imageMultiple, imgSize, imgUrls };
 }
 
-function createH5SigningClient({ signingOrigin = DEFAULT_SIGNING_ORIGIN, vault, rootDir } = {}) {
+function createH5SigningClient({
+  signingOrigin = DEFAULT_SIGNING_ORIGIN,
+  vault,
+  rootDir,
+  recognize = recognizeDocumentPage
+} = {}) {
   async function openSessionFromCaseForm(signForm) {
     const targetUrl = signForm.hfiveUrl || `${signingOrigin}/H5PDF/pdfShow/v2/apiPdfUpload/`;
     const params = new URLSearchParams();
@@ -60,7 +66,7 @@ function createH5SigningClient({ signingOrigin = DEFAULT_SIGNING_ORIGIN, vault, 
     });
     if (!res.ok) throw new Error(`H5 签章上传失败 HTTP ${res.status}`);
     const html = await res.text();
-    const cookie = res.headers.get("set-cookie") || "";
+    const cookie = res.headers.getSetCookie().map((item) => String(item).split(";")[0]).filter(Boolean).join("; ");
     return { ...parseUploadPageHtml(html, signingOrigin), cookie };
   }
 
@@ -93,17 +99,14 @@ function createH5SigningClient({ signingOrigin = DEFAULT_SIGNING_ORIGIN, vault, 
   }
 
   async function signDocumentViaOcr({ signForm, docKey, signContext, onLog = () => {} }) {
-    // 0. Check quickly if document type requires any officer/unit stamps at all
     const dryCheck = resolveDocumentPlacements(docKey, [{ pageNum: 1, lines: [] }], signContext);
     if (!dryCheck.length) {
       return { skipped: true, reason: "该文书仅需当事人手写签字，无需执法人员或公章电签", placements: [] };
     }
 
-    // 1. Create H5PDF session from the case-system handoff form
     const session = await openSessionFromCaseForm(signForm);
-    onLog(`已建立签章会话 viewId=${session.viewId}（共 ${session.imgSize} 页）`);
+    onLog(`已建立签章会话 viewId=${session.viewId}（共 ${session.imgUrls.length || session.imgSize} 页）`);
 
-    // 2. Download rendered page JPEGs & run PP-OCRv6 anchor recognition
     const pageOcrList = [];
     const pageCssSizes = new Map();
     for (let p = 0; p < session.imgUrls.length; p += 1) {
@@ -113,7 +116,7 @@ function createH5SigningClient({ signingOrigin = DEFAULT_SIGNING_ORIGIN, vault, 
       });
       if (!imgRes.ok) throw new Error(`下载签章渲染页失败 P${pageNum}: HTTP ${imgRes.status}`);
       const buf = Buffer.from(await imgRes.arrayBuffer());
-      const ocr = await recognizeDocumentPage(buf, "image/jpeg", { rootDir });
+      const ocr = await recognize(buf, "image/jpeg", { rootDir });
       pageCssSizes.set(pageNum, {
         width: ocr.width / session.imageMultiple,
         height: ocr.height / session.imageMultiple
@@ -121,39 +124,38 @@ function createH5SigningClient({ signingOrigin = DEFAULT_SIGNING_ORIGIN, vault, 
       pageOcrList.push({ pageNum, width: ocr.width, height: ocr.height, lines: ocr.lines });
     }
 
-    // 3. Resolve exact target placements from OCR anchor bounding boxes
     const placements = resolveDocumentPlacements(docKey, pageOcrList, signContext);
     if (!placements.length) {
       return { skipped: true, reason: "无需电签", placements: [] };
     }
 
-    // 4. Log into H5PDF for every required signer account on this viewId (seals accumulate on viewId)
     const distinctAccounts = new Map();
     for (const pl of placements) {
       const signerName = pl.signer;
       const cred = vault.findSigningCredential(signerName);
       if (!cred) {
-        throw new Error(`未找到「${signerName}」的签章系统账号映射，请在签章账号管理中补充其身份证号`);
+        throw new Error(`未找到「${signerName}」的签章系统账号映射，请在“签章库”中补充其身份证号`);
       }
       distinctAccounts.set(cred.username, cred);
     }
 
-    let sealPool = [];
+    // Log into H5PDF for every required signer on this viewId and merge all returned seals
+    const sealMap = new Map();
     for (const cred of distinctAccounts.values()) {
-      sealPool = await loginSigningAccount(session, cred);
+      const seals = await loginSigningAccount(session, cred);
+      for (const seal of seals) {
+        sealMap.set(seal.sealCode || seal.sealName, seal);
+      }
     }
+    const sealPool = [...sealMap.values()];
 
-    // 5. Match seals, compute exact aspect-preserving sealScale and bottom-origin PageLocation coordinates
     const locationList = [];
     const summary = [];
     for (const pl of placements) {
-      let matched = null;
-      if (pl.isOfficialSeal) {
-        matched = sealPool.find((s) => (pl.sealCode && s.sealCode === pl.sealCode) || (pl.sealName && s.sealName === pl.sealName))
-          || sealPool.find((s) => /韵家口大队.*单位公章/.test(s.sealName));
-      } else {
-        matched = sealPool.find((s) => s.sealName === pl.signer);
-      }
+      const matched = pl.isOfficialSeal
+        ? (sealPool.find((s) => (pl.sealCode && s.sealCode === pl.sealCode) || (pl.sealName && s.sealName === pl.sealName))
+          || sealPool.find((s) => /韵家口大队.*单位公章/.test(s.sealName)))
+        : sealPool.find((s) => s.sealName === pl.signer);
       if (!matched) {
         throw new Error(`签章池中未找到印章「${pl.isOfficialSeal ? pl.sealName : pl.signer}」（可用：${sealPool.map((s) => s.sealName).slice(0, 20).join("、")}）`);
       }
@@ -168,9 +170,7 @@ function createH5SigningClient({ signingOrigin = DEFAULT_SIGNING_ORIGIN, vault, 
       const boxCssW = ((bx2 - bx1) / PDF_PT_WIDTH) * pageSize.width;
       const boxCssH = ((by2 - by1) / PDF_PT_HEIGHT) * pageSize.height;
 
-      const rawScale = pl.isOfficialSeal
-        ? Math.min(boxCssW / realWidth, boxCssH / realHeight)
-        : Math.min(boxCssW / realWidth, boxCssH / realHeight);
+      const rawScale = Math.min(boxCssW / realWidth, boxCssH / realHeight);
       const sealScale = Math.max(0.2, Math.min(2.5, rawScale)).toFixed(2);
 
       const centerXCss = (((bx1 + bx2) / 2) / PDF_PT_WIDTH) * pageSize.width;
@@ -200,7 +200,6 @@ function createH5SigningClient({ signingOrigin = DEFAULT_SIGNING_ORIGIN, vault, 
       });
     }
 
-    // 6. Submit /pdfShow/startSignAndCallBack to stamp PDF and callback the case server
     const submitParams = new URLSearchParams({
       viewId: session.viewId,
       addPagingSeal: "0",

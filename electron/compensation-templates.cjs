@@ -466,7 +466,7 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
     index: "1",
     inquiryAddress: afdd,
     inquiryStaff: [off1.name, off2.name],
-    recordStaff: [off1.name],
+    recordStaff: [recOfficer.name],
     inquiried: party,
     withcase: "当事人",
     inquiriedSex: sexText,

@@ -57,14 +57,23 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     return all[key];
   }
 
+  const isExpired = (expired) => Boolean(Number(expired)) && Number(expired) < Date.now() + 60_000;
+
+  const belongsTo = (username, userInfo) => Boolean(userInfo?.organId)
+    && [userInfo.username, userInfo.nickName].includes(username);
+
+  async function isUsableToken(username, token, expired, userInfo) {
+    if (!token || isExpired(expired) || !belongsTo(username, userInfo)) return false;
+    return apiClient.checkTokenValid(token, userInfo);
+  }
+
   async function getValidSession(username) {
     const key = String(username || "").trim();
     if (!key) return null;
     const all = readSessions();
     const rec = all[key];
     if (!rec || !rec.token) return null;
-    const expiredAt = Number(rec.expired) || 0;
-    if (expiredAt && expiredAt < Date.now() + 60_000) {
+    if (!(await isUsableToken(key, rec.token, rec.expired, rec.userInfo))) {
       delete all[key];
       writeSessions(all);
       return null;
@@ -78,7 +87,7 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     for (const name of usernames) {
       const rec = all[name];
       statuses[name] = {
-        hasCachedToken: Boolean(rec?.token),
+        hasCachedToken: Boolean(rec?.token) && !isExpired(rec.expired),
         organName: rec?.userInfo?.organName || "",
         organId: rec?.userInfo?.organId || "",
         savedAt: rec?.savedAt || 0
@@ -562,27 +571,23 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     }
   }
 
-  async function readRestoredSession(win) {
+  async function readRestoredSession(win, username) {
     const snap = await readRawSnapshot(win);
-    if (!snap?.token) return null;
-    const expiredAt = Number(snap.expired) || 0;
-    if (expiredAt && expiredAt < Date.now() + 60_000) return null;
+    if (!(await isUsableToken(username, snap?.token, snap?.expired, snap?.userInfo))) return null;
     return {
       token: snap.token,
       expired: snap.expired || String(Date.now() + 10 * 3600 * 1000),
-      userInfo: snap.userInfo || { username: "" }
+      userInfo: snap.userInfo
     };
   }
 
   async function readValidSnapshot(win) {
     const snap = await readRawSnapshot(win);
-    if (!snap?.token) return null;
-    const expiredAt = Number(snap.expired) || 0;
-    if (expiredAt && expiredAt < Date.now() + 60_000) return null;
+    if (!snap?.token || !snap.userInfo?.organId || isExpired(snap.expired)) return null;
     return {
       token: snap.token,
       expired: snap.expired || String(Date.now() + 10 * 3600 * 1000),
-      userInfo: snap.userInfo || { username: "" }
+      userInfo: snap.userInfo
     };
   }
 
@@ -706,7 +711,9 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
       await waitForPageReady(win);
 
       // Reuse a still-valid session already present in this account's persistent login partition.
-      const restored = await readRestoredSession(win);
+      const restored = suppliedPassword && suppliedPassword !== savedCredential?.password
+        ? null
+        : await readRestoredSession(win, username);
       if (restored) {
         finalSnap = restored;
         // leave finalSnap in place; skip login rounds below
@@ -806,6 +813,10 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
       throw loginError("LOGIN_TIMEOUT", "自动登录超时，请核对帐密是否正确后重试");
     }
 
+    if (!belongsTo(username, finalSnap.userInfo)) {
+      await disposeLoginWindow(win);
+      throw loginError("ACCOUNT_MISMATCH", `登录结果与账号「${username}」不一致，请使用该账号登录`);
+    }
     const saved = saveSession(username, finalSnap);
     if (suppliedPassword) {
       vault.rememberCaseCredential?.(username, suppliedPassword);
@@ -820,9 +831,20 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     return { reused: false, ...saved };
   }
 
+  function invalidateSession(username) {
+    const key = String(username || "").trim();
+    if (!key) return;
+    const all = readSessions();
+    if (all[key]) {
+      delete all[key];
+      writeSessions(all);
+    }
+  }
+
   return {
     readSessions,
     saveSession,
+    invalidateSession,
     getValidSession,
     requireSession,
     getAllSessionStatuses,

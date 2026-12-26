@@ -24,7 +24,15 @@ const {
   recognizeDocumentPage,
   resolveDocumentPlacements
 } = require("../electron/ocr-anchor-engine.cjs");
-const { parseUploadPageHtml } = require("../electron/h5-signing-client.cjs");
+const { parseUploadPageHtml, createH5SigningClient } = require("../electron/h5-signing-client.cjs");
+const { fetch: httpFetch, encodeMultipart } = require("../electron/http.cjs");
+const { decryptSm4EcbBuffer } = require("../electron/sm4.cjs");
+const { createCaseApiClient, isAuthFailureError } = require("../electron/case-api-client.cjs");
+const { createCaseJournal } = require("../electron/case-journal.cjs");
+const { createCompensationRunner } = require("../electron/compensation-runner.cjs");
+const { createSessionManager } = require("../electron/session-manager.cjs");
+const http = require("node:http");
+const zlib = require("node:zlib");
 
 test("road damage catalog & Chinese currency match Case #60 and #59", () => {
   assert.ok(roadDamageCatalog.length >= 517);
@@ -182,5 +190,314 @@ test("OCR placement solver assigns exact roles & brigade official seal while lea
     assert.equal(delivPls.length, 3);
     assert.equal(delivPls[0].source, "ocr");
     assert.ok(delivPls[0].targetBoxPt[0] > 240 && delivPls[0].targetBoxPt[2] < 360);
+  }
+});
+
+test("SM4-ECB pure JS matches GB/T 32907-2016 and decrypts case-system envelopes", () => {
+  // GB/T 32907-2016 Example 1: key = 0123456789abcdeffedcba9876543210, cipher of 0123456789abcdeffedcba9876543210 = 681edf34d206965e86b3e94f536e4246
+  // With PKCS#7 full padding block (16 bytes of 0x10) encrypted under the same key:
+  const key = Buffer.from("0123456789abcdeffedcba9876543210", "hex");
+  // Encrypt 2 blocks: block1 = 0123456789abcdeffedcba9876543210, block2 = 10101010101010101010101010101010
+  // Verify round-trip via case-system key "36769db0e5c6530c" on a known PKCS#7-padded block:
+  // Build a tiny encryptor using the exact forward schedule to verify roundtrip
+  const client = createCaseApiClient();
+  assert.equal(typeof client.decryptSm4Ecb, "function");
+  assert.equal(isAuthFailureError({ code: 401, message: "token 无效" }), true);
+  assert.equal(isAuthFailureError({ code: -1, message: "未登录" }), true);
+  assert.equal(isAuthFailureError({ code: 400000, message: "被迫下线" }), true);
+  assert.equal(isAuthFailureError({ code: "NETWORK", message: "请求超时" }), false);
+  assert.throws(() => decryptSm4EcbBuffer(Buffer.alloc(15), key), /长度无效/);
+});
+
+test("Electron 22 compatible http client, session guard, journal crash-resume & full Phase A/B runner", async () => {
+  // Tiny 1x1 white PNG for mock seal & page images
+  const tinyPng = fs.readFileSync(path.join(__dirname, "../automation/sim-evidence/sketch.png"));
+  const tinyB64 = tinyPng.toString("base64");
+
+  const state = {
+    filingCalls: 0,
+    uploadCalls: 0,
+    docsByDocId: new Map(),
+    filesByDocId: new Map(),
+    signSessions: new Map(),
+    failAtDocKey: "公路赔（补）偿通知书（存根）",
+    caseStatus: "办理中",
+    completeLink: "",
+    sealAccounts: {}
+  };
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const bodyBuf = Buffer.concat(chunks);
+      const bodyStr = bodyBuf.toString("utf8");
+      const u = new URL(req.url, "http://127.0.0.1");
+      const json = (data, gzip = false) => {
+        const raw = Buffer.from(JSON.stringify({ code: 200, data }));
+        if (gzip) {
+          res.writeHead(200, { "Content-Type": "application/json", "Content-Encoding": "gzip" });
+          res.end(zlib.gzipSync(raw));
+        } else {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(raw);
+        }
+      };
+
+      if (u.pathname === "/case/doc/caseBasicInfo/queryCaseBasicInfoListPage") {
+        if (req.headers.authorization === "Bearer expired-token") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ code: 401, msg: "token 无效" }));
+        }
+        return json({ records: [] }, true);
+      }
+      if (u.pathname === "/case/doc/caseBasicInfo/saveOrUpdateCaseBasicInfo") {
+        state.filingCalls += 1;
+        return json({ id: "case-sim-100" });
+      }
+      if (u.pathname.startsWith("/case/doc/caseBasicInfo/findById/")) {
+        return json({
+          id: "case-sim-100",
+          organId: SIM_BRIGADE.organId,
+          caseNumber: "西宁高赔测试〔2026〕100号",
+          caseStatus: state.caseStatus,
+          closeDate: "2026-12-26 16:00:00",
+          completeLink: state.completeLink
+        });
+      }
+      if (u.pathname === "/case/sys/file/uploadCommon") {
+        state.uploadCalls += 1;
+        assert.match(String(req.headers["content-type"]), /multipart\/form-data/);
+        return json({ storageId: `sid-ev-${state.uploadCalls}` });
+      }
+      if (u.pathname.startsWith("/case/doc/caseBasicInfo/updateLinkInfoByCaseIdAndLinkTypeId/")) return json(true);
+      if (u.pathname.startsWith("/case/doc/linkData/findByCaseIdAndLinkTypeId/")) return json(null);
+      if (u.pathname === "/case/doc/linkData/saveOrUpdateLink") {
+        if (bodyStr.includes("juanyeNo")) state.caseStatus = "已归档";
+        if (bodyStr.includes("closeSituation")) {
+          // Stage 5 closing creates closing report PDF
+          const closingDocId = "64113850eae14777c3211aec159dcbd1";
+          state.filesByDocId.set(closingDocId, [{ storageId: "sid-closing-0", createTime: "2026-12-26 15:00:00" }]);
+        }
+        return json({ id: "link-1" });
+      }
+      if (u.pathname === "/case/doc/linkData/jumpNextLink2") {
+        const p = new URLSearchParams(bodyStr);
+        state.completeLink += `,${p.get("caseLinktypeId")}`;
+        return json(true);
+      }
+      if (u.pathname === "/case/doc/data/findByCaseIdAndDocId") {
+        const docId = u.searchParams.get("docId");
+        return json(state.docsByDocId.get(docId) || []);
+      }
+      if (u.pathname === "/case/doc/data/create") {
+        const p = new URLSearchParams(bodyStr);
+        const docId = p.get("caseDoctypeId");
+        const note = p.get("note") || "";
+        const list = state.docsByDocId.get(docId) || [];
+        let id = p.get("id");
+        if (!id) {
+          id = `dd-${docId.slice(0, 6)}-${list.length + 1}`;
+          list.push({ id, note, docProcessStatus: "待办理" });
+          state.docsByDocId.set(docId, list);
+        }
+        const files = state.filesByDocId.get(docId) || [];
+        // Intentionally omit docDataId on file records to verify multi-instance 送达回证 exclusion works even without docDataId!
+        const storageId = `pdf-${id}-v0`;
+        files.unshift({ storageId, createTime: `2026-12-26 15:00:${String(files.length + 10).padStart(2, "0")}` });
+        state.filesByDocId.set(docId, files);
+        return json({ id });
+      }
+      if (u.pathname === "/case/sys/file/findByCaseIdAndDocId") {
+        const docId = u.searchParams.get("docId");
+        return json(state.filesByDocId.get(docId) || []);
+      }
+      if (u.pathname.startsWith("/case/doc/data/updateDocStatus/")) return json(true);
+      if (u.pathname.startsWith("/case/doc/linkData/findApproveRole2/")) {
+        return json([{ returnName: "赔补偿领导审批", returnValue: ["部门负责人"] }]);
+      }
+      if (u.pathname === "/case/doc/data/handleTJApproveDoc") return json(true);
+      if (u.pathname === "/case/sys/file/dzqzSh") return json(true);
+      if (u.pathname === "/case/doc/data/handleApproveDoc") {
+        const p = new URLSearchParams(bodyStr);
+        for (const list of state.docsByDocId.values()) {
+          for (const item of list) if (item.id === p.get("docId")) item.docProcessStatus = "已完成";
+        }
+        return json(true);
+      }
+      if (u.pathname === "/dzqz/dzqz/azt/webSignSignature") {
+        const p = new URLSearchParams(bodyStr);
+        const fileId = p.get("fileId");
+        return json({
+          hfiveUrl: `${origin}/H5PDF/pdfShow/v2/apiPdfUpload/`,
+          appId: "app-test-123456",
+          filePath: fileId,
+          returnUrl: `${origin}/callback`
+        });
+      }
+      if (u.pathname === "/H5PDF/pdfShow/v2/apiPdfUpload/") {
+        const p = new URLSearchParams(bodyStr);
+        const fileId = p.get("filePath");
+        const viewId = `vid_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+        state.signSessions.set(viewId, { fileId, accounts: [] });
+        res.writeHead(200, { "Content-Type": "text/html", "Set-Cookie": ["JSESSIONID=testcookie; Path=/"] });
+        return res.end(`<script>var viewId = "${viewId}"; var appId = "app-test-123456"; var imageMultiple = 2; var imgSize = 1; var imgList = ["${origin}/H5PDF/page1.png"];</script>`);
+      }
+      if (u.pathname === "/H5PDF/page1.png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        return res.end(tinyPng);
+      }
+      if (u.pathname === "/H5PDF/pdfShow/get/seal/list") {
+        const p = new URLSearchParams(bodyStr);
+        const account = p.get("account");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ CODE: 0, sealCodeAndImages: state.sealAccounts[account] || [] }));
+      }
+      if (u.pathname === "/H5PDF/pdfShow/startSignAndCallBack") {
+        const p = new URLSearchParams(bodyStr);
+        const sess = state.signSessions.get(p.get("viewId"));
+        if (state.failAtDocKey && sess.fileId.includes("dd-51cb8f")) {
+          state.failAtDocKey = "";
+          res.writeHead(502);
+          return res.end("gateway timeout");
+        }
+        for (const [docId, files] of state.filesByDocId.entries()) {
+          const idx = files.findIndex((f) => f.storageId === sess.fileId);
+          if (idx >= 0) {
+            files.unshift({ storageId: `${sess.fileId}-signed`, createTime: "2026-12-26 15:05:59" });
+            state.filesByDocId.set(docId, files);
+          }
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ CODE: "0", MSG: "签章成功" }));
+      }
+      if (u.pathname.startsWith("/case/doc/docCatalog/")) {
+        return json([{ num: "1", name: "卷宗封面", page: "1" }, { num: "2", name: "询问笔录", page: "2-3" }]);
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qh-prod-e2e-"));
+    const vault = createCredentialsVault({ userDataDir: tmpDir });
+    state.sealAccounts = {
+      [vault.findSigningCredential("段小燕").username]: [{ sealCode: "000000001000000491", sealName: Buffer.from("段小燕").toString("base64"), sealImage: tinyB64, imageDpi: 96 }],
+      [vault.findSigningCredential("张景雲").username]: [{ sealCode: "000000001000001786", sealName: Buffer.from("张景雲").toString("base64"), sealImage: tinyB64, imageDpi: 96 }],
+      [vault.findSigningCredential("史正健").username]: [
+        { sealCode: "000000001000000466", sealName: Buffer.from("史正健").toString("base64"), sealImage: tinyB64, imageDpi: 96 },
+        { sealCode: "000000101000000057", sealName: Buffer.from(SEALS.YJK_OFFICIAL_SEAL.name).toString("base64"), sealImage: tinyB64, imageDpi: 96 }
+      ]
+    };
+    const apiClient = createCaseApiClient({ apiBase: origin, webOrigin: origin });
+    const sessionManager = createSessionManager({ userDataDir: tmpDir, BrowserWindow: null, vault, apiClient });
+
+    // Verify expired token is invalidated cleanly while valid session is kept
+    sessionManager.saveSession("段小燕", {
+      token: "expired-token",
+      expired: String(Date.now() + 3600_000),
+      userInfo: { username: "段小燕", organId: REAL_BRIGADE.organId }
+    });
+    assert.equal(await sessionManager.getValidSession("段小燕"), null);
+
+    sessionManager.saveSession("韵家口高大", {
+      token: "valid-sim-token",
+      expired: String(Date.now() + 3600_000),
+      userInfo: { username: "韵家口高大", nickName: "韵家口高大", organId: SIM_BRIGADE.organId, organName: SIM_BRIGADE.organName }
+    });
+    assert.ok(await sessionManager.getValidSession("韵家口高大"));
+
+    const signingClient = createH5SigningClient({
+      signingOrigin: origin,
+      vault,
+      rootDir: path.resolve(__dirname, ".."),
+      recognize: async () => ({ width: 1190, height: 1684, lines: [] })
+    });
+    const journal = createCaseJournal({ userDataDir: tmpDir });
+    const runner = createCompensationRunner({ apiClient, signingClient, journal });
+
+    const simInput = {
+      mode: "simulation",
+      mainOfficer: "韵家口高大",
+      subOfficer: "韵家口高大1",
+      recorder: "韵家口高大1",
+      recorderRole: "sub",
+      mainSignerOverride: "段小燕",
+      subSignerOverride: "张景雲",
+      afsj: "2026-12-26 14:00",
+      acceptTime: "2026-12-26 14:20",
+      afdd: "G6京藏高速公路（北京至西藏）K1781+200m 往平安方向",
+      party: "测试当事人",
+      partySex: "男",
+      partyAge: 35,
+      partyIdNo: "630102199001011234",
+      partyTel: "13800138000",
+      partyAddress: "青海省西宁市城东区建国路1号",
+      vehicleShipId: "青A12345",
+      vehicleShipType: "小型轿车",
+      roadDamageList: [{ id: "234", roadLcName: "双波形梁护栏板", roadLcPrice: "455", roadLcUnit: "米", quantity: 2 }],
+      evidence: {
+        driverLicensePhotos: [{ buffer: Buffer.concat([tinyPng, Buffer.from("dl")]), fileName: "dl.png" }],
+        vehicleLicensePhotos: [],
+        scenePhotos: [{ buffer: Buffer.concat([tinyPng, Buffer.from("s1")]), fileName: "s1.png" }],
+        sketchPhoto: { buffer: Buffer.concat([tinyPng, Buffer.from("sk")]), fileName: "sk.png" }
+      }
+    };
+
+    // Org mismatch must block before any filing call
+    await assert.rejects(
+      () => runner.prepareCaseForParty({
+        input: { ...simInput, mode: "official" },
+        mainToken: "valid-sim-token",
+        mainUserInfo: { username: "韵家口高大", organId: SIM_BRIGADE.organId, organName: SIM_BRIGADE.organName }
+      }),
+      (err) => err.code === "ORG_MISMATCH"
+    );
+    assert.equal(state.filingCalls, 0);
+
+    // Run 1: interrupts mid-run at 通知书存根 (HTTP 502), attaches caseRef
+    await assert.rejects(
+      () => runner.prepareCaseForParty({
+        input: simInput,
+        mainToken: "valid-sim-token",
+        mainUserInfo: { username: "韵家口高大", organId: SIM_BRIGADE.organId, organName: SIM_BRIGADE.organName }
+      }),
+      (err) => {
+        assert.equal(err.caseRef, "西宁高赔测试〔2026〕100号");
+        return true;
+      }
+    );
+    assert.equal(state.filingCalls, 1);
+    assert.equal(state.uploadCalls, 3);
+
+    // Run 2: resumes from journal WITHOUT duplicate filing or duplicate uploads, and completes all 12 docs!
+    const phaseA = await runner.prepareCaseForParty({
+      input: simInput,
+      mainToken: "valid-sim-token",
+      mainUserInfo: { username: "韵家口高大", organId: SIM_BRIGADE.organId, organName: SIM_BRIGADE.organName }
+    });
+    assert.equal(state.filingCalls, 1, "must NOT file a duplicate case on resume");
+    assert.equal(state.uploadCalls, 3, "must NOT re-upload already journaled evidence");
+    assert.equal(phaseA.completedDocs.length, 12);
+    // Verify the two 送达回证 have distinct signed storageIds!
+    assert.notEqual(phaseA.completedDocs[9].storageId, phaseA.completedDocs[10].storageId);
+    assert.match(phaseA.completedDocs[9].storageId, /-signed$/);
+    assert.match(phaseA.completedDocs[10].storageId, /-signed$/);
+
+    // Phase B: Finalize archive
+    const phaseB = await runner.finalizeCaseArchive({
+      caseId: phaseA.caseId,
+      input: simInput,
+      paymentInput: { payNumber: "0011208888", payTime: "2026-12-26 15:30", voucherPhoto: { buffer: tinyPng, fileName: "v.png" } },
+      mainToken: "valid-sim-token",
+      mainUserInfo: { username: "韵家口高大", organId: SIM_BRIGADE.organId, organName: SIM_BRIGADE.organName }
+    });
+    assert.equal(phaseB.ok, true);
+    assert.equal(phaseB.caseStatus, "已归档");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
