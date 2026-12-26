@@ -209,9 +209,9 @@ async function scanIdCard(file) {
   }
 }
 
-function openLoginModal({ username = "", role = "执法系统登录", onSuccess = null, error = "" } = {}) {
+function openLoginModal({ username = "", role = "执法系统登录", target = "main", onSuccess = null, error = "" } = {}) {
   if (state.running || state.loggingIn) return;
-  state.loginModal = { username: String(username || ""), role, error, busy: false, onSuccess };
+  state.loginModal = { username: String(username || ""), role, target, error, busy: false, onSuccess };
   render();
   requestAnimationFrame(() => {
     const pwd = document.querySelector("#loginPassword");
@@ -228,12 +228,26 @@ function closeLoginModal() {
 
 function promptLoginFor(error, onSuccess) {
   const account = String(error?.username || "");
+  const target = account === "史正健" ? "leader" : "main";
   openLoginModal({
     username: account,
-    role: account === "史正健" ? "审批会话登录" : "主办会话登录",
+    role: target === "leader" ? "审批会话登录" : "主办会话登录",
+    target,
     error: error?.message || "",
     onSuccess
   });
+}
+
+/** 谁登录谁就是本案主办人，避免登录了曹福泰但界面和后续办案仍用段小燕。 */
+function applyLoggedInOfficer(username) {
+  const name = String(username || "").trim();
+  if (!name) return;
+  const previous = state.form.mainOfficer;
+  state.form.mainOfficer = name;
+  if (state.form.subOfficer === name) {
+    const others = (state.boot?.realBrigade?.officers || []).map((o) => o.name).filter((n) => n !== name);
+    state.form.subOfficer = previous && previous !== name ? previous : (others[0] || state.form.subOfficer);
+  }
 }
 
 async function login({ username: rawUsername, password: rawPassword } = {}) {
@@ -245,12 +259,7 @@ async function login({ username: rawUsername, password: rawPassword } = {}) {
     else toast("请输入执法系统登录账号");
     return;
   }
-  if (!password) {
-    const message = "请输入执法系统登录密码（密码不会被保存）";
-    if (state.loginModal) { state.loginModal.error = message; render(); }
-    else toast(message);
-    return;
-  }
+  const target = state.loginModal?.target || "main";
   const onSuccess = state.loginModal?.onSuccess || null;
   if (state.loginModal) { state.loginModal.busy = true; state.loginModal.error = ""; }
   state.loggingIn = username;
@@ -260,6 +269,7 @@ async function login({ username: rawUsername, password: rawPassword } = {}) {
   try {
     result = await callApi("loginAccount", { username, password });
     state.boot = await callApi("getBootstrap");
+    if (target === "main") applyLoggedInOfficer(result?.username || username);
     success = true;
   } catch (err) {
     if (state.loginModal) {
@@ -274,7 +284,9 @@ async function login({ username: rawUsername, password: rawPassword } = {}) {
     render();
   }
   if (success) {
-    toast(result?.reused ? `已复用「${username}」的有效会话` : `「${username}」登录成功，会话已保存`, "ok");
+    const name = result?.username || username;
+    const savedNote = result?.credentialSaved ? "，帐密已保存" : "";
+    toast(result?.reused ? `已复用「${name}」的有效会话` : `「${name}」登录成功${savedNote}`, "ok");
     if (onSuccess) {
       try { await onSuccess(); } catch (err) { toast(err.message); }
     }
@@ -287,7 +299,7 @@ async function submitLoginForm() {
   await login({ username, password });
 }
 
-async function reuseSession(username) {
+async function reuseSession(username, target = "main") {
   if (state.loggingIn) return;
   state.loggingIn = username;
   render();
@@ -295,6 +307,7 @@ async function reuseSession(username) {
   try {
     const result = await callApi("loginAccount", { username, password: "" });
     state.boot = await callApi("getBootstrap");
+    if (target === "main") applyLoggedInOfficer(result?.username || username);
     toast(result?.reused ? `已复用「${username}」的有效会话` : `「${username}」登录成功`, "ok");
   } catch (err) {
     if (err.code === "INVALID_CREDENTIAL" || /密码/.test(err.message)) needLogin = true;
@@ -304,7 +317,8 @@ async function reuseSession(username) {
     render();
   }
   if (needLogin) {
-    openLoginModal({ username, role: username === "史正健" ? "审批会话登录" : "主办会话登录" });
+    const role = target === "leader" ? "审批会话登录" : "主办会话登录";
+    openLoginModal({ username, role, target });
   }
 }
 
@@ -429,13 +443,12 @@ const actions = {
   "mode-official": () => switchMode("official"),
   "mode-sim": () => switchMode("simulation"),
   "login-main": () => {
-    const { v, loginAccount } = runContext();
-    if (v.online) return reuseSession(loginAccount);
-    openLoginModal({ username: loginAccount, role: "主办会话登录" });
+    const { loginAccount } = runContext();
+    const lastSaved = state.boot?.credentialsStatus?.loginHistory?.[0]?.username;
+    openLoginModal({ username: lastSaved || loginAccount, role: "主办会话登录", target: "main" });
   },
   "login-leader": () => {
-    if (runContext().v.leaderOnline) return reuseSession("史正健");
-    openLoginModal({ username: "史正健", role: "审批会话登录" });
+    openLoginModal({ username: "史正健", role: "审批会话登录", target: "leader" });
   },
   "close-login-modal": closeLoginModal,
   "pick-login-user": (v) => {

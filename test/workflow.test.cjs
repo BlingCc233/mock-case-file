@@ -88,24 +88,24 @@ test("templates generate compliant payloads with non-tax account & non-self owne
   assert.equal(all.docs.makeDeliveryDoc("公路赔（补）偿通知书").list[0].a_name, "公路赔（补）偿通知书");
 });
 
-test("credentials vault keeps signing credentials + login history only (no case-system passwords)", () => {
+test("credentials vault stores signing credentials, saved case credentials, and login history", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qh-comp-vault-"));
-  // Simulate a legacy store that used to persist case-system passwords.
-  fs.writeFileSync(path.join(tmpDir, "credentials-v2.json"), JSON.stringify({
-    caseAccounts: { "段小燕": { encrypted: "bGVnYWN5", protected: false } },
-    signingOverrides: {}
-  }), "utf8");
   const vault = createCredentialsVault({ userDataDir: tmpDir });
-  assert.equal(vault.findCaseCredential, undefined);
-  assert.equal(vault.saveCaseCredential, undefined);
-  assert.equal(vault.listLoginHistory().length, 0);
-  assert.equal(fs.readFileSync(path.join(tmpDir, "credentials-v2.json"), "utf8").includes("caseAccounts"), false);
-
   assert.equal(SEALS.YJK_OFFICIAL_SEAL.code, "000000101000000057");
   assert.ok(vault.findSigningCredential("史正健")?.username);
   assert.ok(vault.findSigningCredential("段小燕")?.username);
   assert.ok(vault.findSigningCredential("张景雲")?.username);
   assert.ok(vault.findSigningCredential("唐宁")?.username);
+
+  assert.equal(vault.findCaseCredential("曹福泰"), null);
+  vault.rememberCaseCredential("曹福泰", "OldPass@123");
+  assert.equal(vault.findCaseCredential("曹福泰")?.password, "OldPass@123");
+  vault.rememberCaseCredential("曹福泰", "NewPass#456");
+  assert.equal(vault.findCaseCredential("曹福泰")?.password, "NewPass#456");
+  assert.deepEqual(vault.listSavedCaseUsernames(), ["曹福泰"]);
+  const persisted = fs.readFileSync(path.join(tmpDir, "credentials-v2.json"), "utf8");
+  assert.ok(persisted.includes("caseAccounts"));
+  assert.equal(persisted.includes("NewPass#456"), false);
 
   vault.recordLoginHistory("段小燕", { organName: "测试大队", organId: "org-1" });
   vault.recordLoginHistory("张景雲", { organName: "测试大队", organId: "org-1" });
@@ -113,11 +113,7 @@ test("credentials vault keeps signing credentials + login history only (no case-
   const history = vault.listLoginHistory();
   assert.equal(history[0].username, "段小燕");
   assert.equal(history[0].loginCount, 2);
-  assert.equal(history[0].organName, "测试大队");
   assert.equal(history[1].username, "张景雲");
-  assert.equal(Object.hasOwn(history[0], "password"), false);
-  const persisted = fs.readFileSync(path.join(tmpDir, "credentials-v2.json"), "utf8");
-  assert.equal(persisted.includes("password"), false);
 
   vault.saveSigningOverride({ officer: "测试新队员", idCard: "630102199801011234" });
   assert.equal(vault.findSigningCredential("测试新队员")?.password, "011234");

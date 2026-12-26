@@ -85,7 +85,7 @@ function registerIpc() {
   });
 
   handleIpc("desk:login", async (payload) => {
-    const { sessionManager } = initServices();
+    const { sessionManager, vault } = initServices();
     const input = typeof payload === "string" ? { username: payload } : (payload || {});
     const session = await sessionManager.autoLogin({
       username: input.username,
@@ -95,6 +95,8 @@ function registerIpc() {
     return {
       ok: true,
       reused: Boolean(session.reused),
+      credentialSaved: Boolean(String(input.password || "")),
+      savedUsers: vault.listStatus().savedUsers,
       username: session.userInfo?.username || String(input.username || "").trim(),
       organId: session.userInfo?.organId || "",
       organName: session.userInfo?.organName || ""

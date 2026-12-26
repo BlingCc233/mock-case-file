@@ -18,7 +18,7 @@ export const previewApi = {
     routePresets: [{ label: "G6 平西段 · 往平安", template: "G6京藏高速公路（北京至西藏）K1781+200m 往平安方向" }],
     commonRoadDamages: damages,
     roadDamageCatalog: damages,
-    credentialsStatus: { loginHistory: [], signing: { verified: officers.map((o) => ({ officer: o.name, account: "预览数据" })) } },
+    credentialsStatus: { loginHistory: [], savedUsers: [], signing: { verified: officers.map((o) => ({ officer: o.name, account: "预览数据" })) } },
     loginHistory: [],
     sessionStatuses: {}
   }),

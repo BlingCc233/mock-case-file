@@ -665,15 +665,16 @@ function modal(key, title, closeAction, content, cls = "") {
 function loginModal(state) {
   const m = state.loginModal;
   const history = state.boot?.credentialsStatus?.loginHistory || [];
+  const savedSet = new Set(state.boot?.credentialsStatus?.savedUsers || []);
   const recent = history.slice(0, 8);
   return modal("m-login", m.role || "执法系统登录", "close-login-modal", `
     <div class="modal-body">
-      <p class="lead">输入执法系统帐密后自动完成登录（含滑块验证）。软件不保存执法系统密码，仅记录成功登录的账号历史；登录成功后的会话可直接复用。</p>
+      <p class="lead">输入执法系统帐密后自动完成登录（含滑块验证）。成功登录后会记住帐密，下次可直接使用已保存凭据自动登录；输入新密码并登录成功会覆盖旧密码。</p>
       ${m.error ? `<div class="error" role="alert">${icon("alert", 16)}${esc(m.error)}</div>` : ""}
       <form id="login-form" autocomplete="off">
         <div class="grid">
           <label class="field span-12"><span class="field-label">执法系统账号</span><input type="text" id="loginUsername" name="username" data-login-bind="username" value="${esc(m.username || "")}" list="login-history-users" autocomplete="username" placeholder="请输入办案系统账号（如：段小燕）" ${m.busy ? "disabled" : ""} /></label>
-          <label class="field span-12"><span class="field-label">执法系统密码 <small class="field-hint">不保存</small></span><input type="password" id="loginPassword" name="password" autocomplete="current-password" placeholder="请输入密码（仅用于本次自动登录）" ${m.busy ? "disabled" : ""} /></label>
+          <label class="field span-12"><span class="field-label">执法系统密码 <small class="field-hint">已保存账号可留空</small></span><input type="password" id="loginPassword" name="password" autocomplete="current-password" placeholder="已保存凭据可留空直接登录；输入新密码将覆盖保存" ${m.busy ? "disabled" : ""} /></label>
         </div>
         <datalist id="login-history-users">${history.map((h) => `<option value="${esc(h.username)}"></option>`).join("")}</datalist>
         <div class="modal-actions">
@@ -681,8 +682,8 @@ function loginModal(state) {
           <button type="submit" class="go small" ${m.busy ? "disabled" : ""}>${m.busy ? "正在自动登录…" : "自动登录"}</button>
         </div>
       </form>
-      ${recent.length ? `<h3>历史登录 <small>仅记录账号，不保存密码</small></h3>
-      <ul class="login-history">${recent.map((h) => `<li><button type="button" class="ghost-btn small" data-action="pick-login-user" data-user="${esc(h.username)}" ${m.busy ? "disabled" : ""}><b>${esc(h.username)}</b><small>${h.lastLoginAt ? esc(new Date(h.lastLoginAt).toLocaleString()) : ""}${h.organName ? ` · ${esc(h.organName)}` : ""}</small></button></li>`).join("")}</ul>` : `<p class="inline-note">暂无历史登录记录。</p>`}
+      ${recent.length ? `<h3>历史登录 / 已保存账号 <small>点击填入账号</small></h3>
+      <ul class="login-history">${recent.map((h) => `<li><button type="button" class="ghost-btn small" data-action="pick-login-user" data-user="${esc(h.username)}" ${m.busy ? "disabled" : ""}><b>${esc(h.username)}</b><small>${savedSet.has(h.username) ? "已保存凭据 · " : ""}${h.lastLoginAt ? esc(new Date(h.lastLoginAt).toLocaleString()) : ""}${h.organName ? ` · ${esc(h.organName)}` : ""}</small></button></li>`).join("")}</ul>` : `<p class="inline-note">暂无历史登录记录。</p>`}
     </div>`, "narrow");
 }
 

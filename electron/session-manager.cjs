@@ -148,30 +148,6 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     await sleep(100);
   }
 
-  let sliderHelperSource = null;
-  function sliderHelperCode() {
-    if (sliderHelperSource === null) {
-      try {
-        sliderHelperSource = readFileSync(join(__dirname, "slider-helper.js"), "utf8");
-      } catch {
-        sliderHelperSource = "";
-      }
-    }
-    return sliderHelperSource;
-  }
-
-  async function installSliderHelper(win) {
-    if (!isWindowUsable(win)) return false;
-    const source = sliderHelperCode();
-    if (!source) return false;
-    try {
-      await win.webContents.executeJavaScript(source);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   async function waitForLoginForm(win, timeoutMs = 15000) {
     if (!isWindowUsable(win)) return false;
     try {
@@ -589,15 +565,18 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
 
   async function readValidSnapshot(win) {
     const snap = await readRawSnapshot(win);
-    if (!snap?.token || !snap.userInfo) return null;
-    if (snap.onLoginPage) return null;
-    // Fresh login window: the site itself redirects away from /login only after a valid
-    // TokenKey + userInfo have been written, so trust that snapshot immediately.
-    return {
+    if (!snap?.token) return null;
+    const base = {
       token: snap.token,
       expired: snap.expired || String(Date.now() + 10 * 3600 * 1000),
-      userInfo: snap.userInfo
+      userInfo: snap.userInfo || { username: "" }
     };
+    // If the app already left the login route with token + userInfo, it's a completed login.
+    if (!snap.onLoginPage && snap.userInfo) return base;
+    // Otherwise verify the token against the case API (covers transient route state and
+    // restoring a still-valid session from the persistent login partition).
+    const ok = await apiClient.checkTokenValid(snap.token, snap.userInfo || {});
+    return ok ? base : null;
   }
 
   async function readLoginProgress(win) {
@@ -661,18 +640,34 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
    */
   async function autoLogin({ username: rawUsername, password: rawPassword, parentWindow = null } = {}) {
     const username = String(rawUsername || "").trim();
-    const password = String(rawPassword || "");
+    const suppliedPassword = String(rawPassword || "");
     if (!username) throw loginError("INVALID_CREDENTIAL", "请输入执法系统登录账号");
 
-    const cached = await getValidSession(username);
-    if (cached) {
-      vault.recordLoginHistory?.(username, {
-        organName: cached.userInfo?.organName,
-        organId: cached.userInfo?.organId
-      });
-      return { reused: true, ...cached };
+    const savedCredential = vault.findCaseCredential?.(username) || null;
+    let password = suppliedPassword;
+    if (!password) {
+      const cached = await getValidSession(username);
+      if (cached) {
+        vault.recordLoginHistory?.(username, {
+          organName: cached.userInfo?.organName,
+          organId: cached.userInfo?.organId
+        });
+        return { reused: true, ...cached };
+      }
+      if (!savedCredential?.password) {
+        throw loginError("INVALID_CREDENTIAL", "该账号尚未保存密码，请输入执法系统登录密码");
+      }
+      password = savedCredential.password;
+    } else if (savedCredential?.password && savedCredential.password === suppliedPassword) {
+      const cached = await getValidSession(username);
+      if (cached) {
+        vault.recordLoginHistory?.(username, {
+          organName: cached.userInfo?.organName,
+          organId: cached.userInfo?.organId
+        });
+        return { reused: true, ...cached };
+      }
     }
-    if (!password) throw loginError("INVALID_CREDENTIAL", "请输入执法系统登录密码（密码不会被保存）");
     if (!BrowserWindow) throw loginError("LOGIN_UNAVAILABLE", "当前环境无法打开登录窗口");
 
     const win = new BrowserWindow({
@@ -686,7 +681,7 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
       autoHideMenuBar: true,
       backgroundColor: "#f4f6f8",
       webPreferences: {
-        partition: `qh-login-${Buffer.from(String(username)).toString("hex")}-${Date.now()}`,
+        partition: `persist:qh-login-${Buffer.from(String(username)).toString("hex")}`,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -702,40 +697,79 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     try {
       await win.loadURL(`${apiClient.webOrigin}/#/login`);
       await waitForPageReady(win);
-      await installSliderHelper(win);
+
+      // Reuse a still-valid session already present in this account's persistent login partition.
+      const restored = await readValidSnapshot(win);
+      if (restored) {
+        finalSnap = restored;
+        // leave finalSnap in place; skip login rounds below
+      } else {
+        try {
+          await win.webContents.executeJavaScript(`try {
+            localStorage.removeItem('TokenKey');
+            localStorage.removeItem('TokenKey_expired');
+            localStorage.removeItem('userInfo');
+            localStorage.removeItem('_captcha_solved');
+          } catch (e) {}`);
+        } catch {}
+      }
 
       const deadline = Date.now() + AUTO_LOGIN_TIMEOUT_MS;
       for (let round = 0; round < 3 && Date.now() < deadline && !closedEarly && !finalSnap; round += 1) {
         await clearCaptchaSolved(win);
-        if (round > 0) {
-          try {
-            await win.loadURL(`${apiClient.webOrigin}/#/login`);
-            await waitForPageReady(win);
-            await installSliderHelper(win);
-          } catch {}
-        }
         let filled = await fillLoginForm(win, username, password);
         if (!filled) {
           await waitForLoginForm(win, 1500);
           filled = await fillLoginForm(win, username, password);
         }
-        if (!filled) continue;
+        if (!filled) {
+          try { await win.loadURL(`${apiClient.webOrigin}/#/login`); await waitForPageReady(win); } catch {}
+          continue;
+        }
 
+        await installCaptchaObserver(win);
         const clicked = await clickLoginButton(win);
         if (!clicked) continue;
 
-        // The injected slider helper observes the login click, solves the slider puzzle
-        // and re-submits the login automatically once captchaVerification is ready.
-        const roundDeadline = Math.min(deadline, Date.now() + 25000);
-        let lastCheck = 0;
-        while (Date.now() < roundDeadline && !closedEarly && !finalSnap) {
-          if (Date.now() - lastCheck >= 300) {
-            lastCheck = Date.now();
-            const valid = await readValidSnapshot(win);
-            if (valid) { finalSnap = valid; break; }
-          }
-          await sleep(120);
+        let slider = null;
+        const sliderDeadline = Date.now() + 1800;
+        while (Date.now() < sliderDeadline && !(slider && slider.found)) {
+          slider = await detectSlider(win);
+          if (!(slider && slider.found)) await sleep(100);
         }
+
+        let gapInfo = null;
+        if (slider && slider.found) {
+          gapInfo = await waitForSliderSolution(win, slider);
+          if (!gapInfo) continue;
+        } else {
+          await sleep(150);
+          const direct = await readValidSnapshot(win);
+          if (direct) { finalSnap = direct; break; }
+          continue;
+        }
+
+        let success = false;
+        const state = { captchaSolvedAt: null, submittedAfterCaptcha: false, lastVerifyAt: 0 };
+        for (let sub = 0; sub < 5 && !success && Date.now() < deadline && !closedEarly; sub += 1) {
+          const curSlider = (await detectSlider(win)) || slider;
+          if (curSlider && curSlider.found) {
+            const resolved = await resolveSliderOffset(win, curSlider, gapInfo, sub);
+            gapInfo = resolved.gapInfo;
+            await simulateSliderDragV2(win, curSlider, resolved.offset);
+          }
+          const subStartedAt = Date.now();
+          const subDeadline = subStartedAt + 10000;
+          while (Date.now() < subDeadline && !success && Date.now() < deadline && !closedEarly) {
+            const progress = await readLoginProgress(win);
+            const verified = await advanceLoginAfterCaptcha(win, progress, state);
+            if (verified) { success = true; finalSnap = verified; break; }
+            if (progress?.slider && !progress.captchaSolved && !progress.token && Date.now() - subStartedAt >= 2200) break;
+            await sleep(75);
+          }
+        }
+        if (success && finalSnap) break;
+        try { await win.loadURL(`${apiClient.webOrigin}/#/login`); await waitForPageReady(win); } catch {}
       }
 
       if (!finalSnap && !closedEarly) {
@@ -765,6 +799,11 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     }
 
     const saved = saveSession(username, finalSnap);
+    if (suppliedPassword) {
+      vault.rememberCaseCredential?.(username, suppliedPassword);
+    } else if (!savedCredential) {
+      vault.rememberCaseCredential?.(username, password);
+    }
     vault.recordLoginHistory?.(username, {
       organName: finalSnap.userInfo?.organName,
       organId: finalSnap.userInfo?.organId

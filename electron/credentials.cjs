@@ -4,9 +4,9 @@ const { join } = require("node:path");
 const { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } = require("node:fs");
 const signingAccounts = require("./signing-accounts.cjs");
 
-// Only the signing (CA) system credentials live in the app.
-// Case-system (执法系统) passwords are supplied by the user at login time and never persisted;
-// only successful login history (usernames, timestamps, organ info) is remembered so sessions can be reused.
+// Signing (CA) credentials are stored encrypted; case-system (执法系统) credentials are only
+// persisted after the user successfully logs in (encrypted via safeStorage) so later logins
+// can reuse them; entering a new password and logging in successfully overwrites the old one.
 function createCredentialsVault({ userDataDir, safeStorage = null } = {}) {
   const dir = userDataDir || join(process.cwd(), ".profiles");
   const storeFile = join(dir, "credentials-v2.json");
@@ -18,7 +18,7 @@ function createCredentialsVault({ userDataDir, safeStorage = null } = {}) {
   } catch {}
 
   function emptyStore() {
-    return { signingOverrides: {}, loginHistory: [] };
+    return { signingOverrides: {}, caseAccounts: {}, loginHistory: [] };
   }
 
   function normalizeHistory(raw) {
@@ -43,7 +43,8 @@ function createCredentialsVault({ userDataDir, safeStorage = null } = {}) {
   function normalizeStore(raw) {
     const data = raw && typeof raw === "object" ? raw : {};
     const overrides = data.signingOverrides && typeof data.signingOverrides === "object" ? data.signingOverrides : {};
-    return { signingOverrides: overrides, loginHistory: normalizeHistory(data.loginHistory) };
+    const caseAccounts = data.caseAccounts && typeof data.caseAccounts === "object" ? data.caseAccounts : {};
+    return { signingOverrides: overrides, caseAccounts, loginHistory: normalizeHistory(data.loginHistory) };
   }
 
   function readStore() {
@@ -51,8 +52,7 @@ function createCredentialsVault({ userDataDir, safeStorage = null } = {}) {
     try {
       const raw = JSON.parse(readFileSync(storeFile, "utf8"));
       const normalized = normalizeStore(raw);
-      // Scrub legacy case passwords (caseAccounts) from disk as soon as we read the store.
-      if (raw?.caseAccounts || !Array.isArray(raw?.loginHistory)) {
+      if (!Array.isArray(raw?.loginHistory)) {
         try { writeStore(normalized); } catch {}
       }
       return normalized;
@@ -115,6 +115,34 @@ function createCredentialsVault({ userDataDir, safeStorage = null } = {}) {
     return signingAccounts.forOfficer(officerName, customSigningMap());
   }
 
+  function findCaseCredential(username) {
+    const name = String(username || "").trim();
+    if (!name) return null;
+    const rec = readStore().caseAccounts?.[name];
+    if (!rec || !rec.encrypted) return null;
+    try {
+      const password = decryptSecret(rec);
+      return password ? { username: name, password } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function rememberCaseCredential(username, password) {
+    const name = String(username || "").trim();
+    const secret = String(password || "");
+    if (!name || !secret) return null;
+    const store = readStore();
+    store.caseAccounts = store.caseAccounts || {};
+    store.caseAccounts[name] = { ...encryptSecret(secret), updatedAt: Date.now() };
+    writeStore(store);
+    return { username: name, saved: true };
+  }
+
+  function listSavedCaseUsernames() {
+    return Object.keys(readStore().caseAccounts || {});
+  }
+
   function listLoginHistory() {
     return readStore().loginHistory;
   }
@@ -141,6 +169,7 @@ function createCredentialsVault({ userDataDir, safeStorage = null } = {}) {
     const customSign = customSigningMap();
     return {
       loginHistory: store.loginHistory,
+      savedUsers: Object.keys(store.caseAccounts || {}),
       signing: signingAccounts.publicStatus(customSign)
     };
   }
@@ -148,6 +177,9 @@ function createCredentialsVault({ userDataDir, safeStorage = null } = {}) {
   return {
     saveSigningOverride,
     findSigningCredential,
+    findCaseCredential,
+    rememberCaseCredential,
+    listSavedCaseUsernames,
     listLoginHistory,
     recordLoginHistory,
     listStatus,
