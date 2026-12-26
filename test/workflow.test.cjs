@@ -210,8 +210,9 @@ test("SM4-ECB pure JS matches GB/T 32907-2016 and decrypts case-system envelopes
 });
 
 test("Electron 22 compatible http client, session guard, journal crash-resume & full Phase A/B runner", async () => {
-  // Tiny 1x1 white PNG for mock seal & page images
-  const tinyPng = fs.readFileSync(path.join(__dirname, "../automation/sim-evidence/sketch.png"));
+  // Tiny 1x1 PNG generated in-memory so tests do not depend on ignored local evidence files
+  const { PNG } = require("pngjs");
+  const tinyPng = PNG.sync.write(new PNG({ width: 1, height: 1, fill: true }));
   const tinyB64 = tinyPng.toString("base64");
 
   const state = {
