@@ -64,7 +64,7 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     const rec = all[key];
     if (!rec || !rec.token) return null;
     if (rec.expired && Number(rec.expired) < Date.now() + 60_000) return null;
-    const ok = await apiClient.checkTokenValid(rec.token);
+    const ok = await apiClient.checkTokenValid(rec.token, rec.userInfo || {});
     if (!ok) {
       delete all[key];
       writeSessions(all);
@@ -146,6 +146,30 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
       })`);
     } catch {}
     await sleep(100);
+  }
+
+  let sliderHelperSource = null;
+  function sliderHelperCode() {
+    if (sliderHelperSource === null) {
+      try {
+        sliderHelperSource = readFileSync(join(__dirname, "slider-helper.js"), "utf8");
+      } catch {
+        sliderHelperSource = "";
+      }
+    }
+    return sliderHelperSource;
+  }
+
+  async function installSliderHelper(win) {
+    if (!isWindowUsable(win)) return false;
+    const source = sliderHelperCode();
+    if (!source) return false;
+    try {
+      await win.webContents.executeJavaScript(source);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function waitForLoginForm(win, timeoutMs = 15000) {
@@ -567,8 +591,8 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     const snap = await readRawSnapshot(win);
     if (!snap?.token || !snap.userInfo) return null;
     if (snap.onLoginPage) return null;
-    const ok = await apiClient.checkTokenValid(snap.token);
-    if (!ok) return null;
+    // Fresh login window: the site itself redirects away from /login only after a valid
+    // TokenKey + userInfo have been written, so trust that snapshot immediately.
     return {
       token: snap.token,
       expired: snap.expired || String(Date.now() + 10 * 3600 * 1000),
@@ -678,63 +702,40 @@ function createSessionManager({ userDataDir, BrowserWindow, vault, apiClient }) 
     try {
       await win.loadURL(`${apiClient.webOrigin}/#/login`);
       await waitForPageReady(win);
+      await installSliderHelper(win);
 
       const deadline = Date.now() + AUTO_LOGIN_TIMEOUT_MS;
-      for (let round = 0; round < 3 && Date.now() < deadline && !closedEarly; round += 1) {
+      for (let round = 0; round < 3 && Date.now() < deadline && !closedEarly && !finalSnap; round += 1) {
         await clearCaptchaSolved(win);
+        if (round > 0) {
+          try {
+            await win.loadURL(`${apiClient.webOrigin}/#/login`);
+            await waitForPageReady(win);
+            await installSliderHelper(win);
+          } catch {}
+        }
         let filled = await fillLoginForm(win, username, password);
         if (!filled) {
           await waitForLoginForm(win, 1500);
           filled = await fillLoginForm(win, username, password);
         }
-        if (!filled) {
-          try { await win.loadURL(`${apiClient.webOrigin}/#/login`); await waitForPageReady(win); } catch {}
-          continue;
-        }
+        if (!filled) continue;
 
-        await installCaptchaObserver(win);
         const clicked = await clickLoginButton(win);
         if (!clicked) continue;
 
-        let slider = null;
-        const sliderDeadline = Date.now() + 1800;
-        while (Date.now() < sliderDeadline && !(slider && slider.found)) {
-          slider = await detectSlider(win);
-          if (!(slider && slider.found)) await sleep(100);
-        }
-
-        let gapInfo = null;
-        if (slider && slider.found) {
-          gapInfo = await waitForSliderSolution(win, slider);
-          if (!gapInfo) continue;
-        } else {
-          await sleep(150);
-          const direct = await readValidSnapshot(win);
-          if (direct) { finalSnap = direct; break; }
-          continue;
-        }
-
-        let success = false;
-        const state = { captchaSolvedAt: null, submittedAfterCaptcha: false, lastVerifyAt: 0 };
-        for (let sub = 0; sub < 5 && !success && Date.now() < deadline && !closedEarly; sub += 1) {
-          const curSlider = (await detectSlider(win)) || slider;
-          if (curSlider && curSlider.found) {
-            const resolved = await resolveSliderOffset(win, curSlider, gapInfo, sub);
-            gapInfo = resolved.gapInfo;
-            await simulateSliderDragV2(win, curSlider, resolved.offset);
+        // The injected slider helper observes the login click, solves the slider puzzle
+        // and re-submits the login automatically once captchaVerification is ready.
+        const roundDeadline = Math.min(deadline, Date.now() + 25000);
+        let lastCheck = 0;
+        while (Date.now() < roundDeadline && !closedEarly && !finalSnap) {
+          if (Date.now() - lastCheck >= 300) {
+            lastCheck = Date.now();
+            const valid = await readValidSnapshot(win);
+            if (valid) { finalSnap = valid; break; }
           }
-          const subStartedAt = Date.now();
-          const subDeadline = subStartedAt + 10000;
-          while (Date.now() < subDeadline && !success && Date.now() < deadline && !closedEarly) {
-            const progress = await readLoginProgress(win);
-            const verified = await advanceLoginAfterCaptcha(win, progress, state);
-            if (verified) { success = true; finalSnap = verified; break; }
-            if (progress?.slider && !progress.captchaSolved && !progress.token && Date.now() - subStartedAt >= 2200) break;
-            await sleep(75);
-          }
+          await sleep(120);
         }
-        if (success && finalSnap) break;
-        try { await win.loadURL(`${apiClient.webOrigin}/#/login`); await waitForPageReady(win); } catch {}
       }
 
       if (!finalSnap && !closedEarly) {

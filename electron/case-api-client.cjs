@@ -135,9 +135,11 @@ function createCaseApiClient({ apiBase = DEFAULT_API_BASE, webOrigin = DEFAULT_W
     throw new Error(`无法解析上传返回结果: ${JSON.stringify(data)}`);
   }
 
-  async function checkTokenValid(token) {
+  async function checkTokenValid(token, userInfo = {}) {
     try {
-      await get(token, "/system/sys/organ/organTreeByCurrUser");
+      const params = { isThisOrgan: 1, flag: 5, current: 1, size: 1 };
+      if (userInfo && userInfo.organId) params.organId = userInfo.organId;
+      await get(token, "/case/doc/caseBasicInfo/queryCaseBasicInfoListPage", params);
       return true;
     } catch {
       return false;
