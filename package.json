@@ -79,7 +79,8 @@
       "createDesktopShortcut": true
     },
     "asarUnpack": [
-      "**/node_modules/onnxruntime-web/**"
+      "**/node_modules/onnxruntime-web/**",
+      "**/node_modules/onnxruntime-common/**"
     ]
   },
   "optionalDependencies": {
