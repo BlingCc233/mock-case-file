@@ -116,37 +116,59 @@ function toChineseCount(n) {
   return `${digits[hundreds]}佰${toChineseCount(rest)}`;
 }
 
-function splitDateTimeParts(dtStr) {
-  const m = String(dtStr || "").trim().match(/^(\d{4})[-年/](\d{1,2})[-月/](\d{1,2})(?:[日\sT]+(\d{1,2}):(\d{1,2}))?/);
-  if (!m) {
-    const now = new Date();
-    return {
-      Y: String(now.getFullYear()),
-      M: String(now.getMonth() + 1).padStart(2, "0"),
-      D: String(now.getDate()).padStart(2, "0"),
-      H: String(now.getHours()).padStart(2, "0"),
-      I: String(now.getMinutes()).padStart(2, "0")
-    };
-  }
-  return {
-    Y: m[1],
-    M: m[2].padStart(2, "0"),
-    D: m[3].padStart(2, "0"),
-    H: (m[4] || "09").padStart(2, "0"),
-    I: (m[5] || "00").padStart(2, "0")
-  };
+function parseDateTime(dtStr) {
+  const m = String(dtStr || "").trim().match(
+    /^(\d{4})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})(?:日)?(?:[\sT]+(\d{1,2})\s*[:时点]\s*(\d{1,2})(?:分)?)?/
+  );
+  if (!m) return null;
+  const Y = Number(m[1]);
+  const M = Number(m[2]);
+  const D = Number(m[3]);
+  const H = m[4] !== undefined ? Number(m[4]) : 9;
+  const I = m[5] !== undefined ? Number(m[5]) : 0;
+  if (M < 1 || M > 12 || D < 1 || D > 31 || H < 0 || H > 23 || I < 0 || I > 59) return null;
+  const dt = new Date(Y, M - 1, D, H, I, 0, 0);
+  if (dt.getFullYear() !== Y || dt.getMonth() !== M - 1 || dt.getDate() !== D) return null;
+  return dt;
 }
 
-function addMinutes(dtStr, deltaMinutes) {
-  const p = splitDateTimeParts(dtStr);
-  const dt = new Date(Number(p.Y), Number(p.M) - 1, Number(p.D), Number(p.H), Number(p.I));
-  dt.setMinutes(dt.getMinutes() + deltaMinutes);
+function formatDateTime(dt) {
   const Y = String(dt.getFullYear());
   const M = String(dt.getMonth() + 1).padStart(2, "0");
   const D = String(dt.getDate()).padStart(2, "0");
   const H = String(dt.getHours()).padStart(2, "0");
   const I = String(dt.getMinutes()).padStart(2, "0");
   return `${Y}-${M}-${D} ${H}:${I}`;
+}
+
+function normalizeDateTime(dtStr, fallbackDate = null) {
+  const parsed = parseDateTime(dtStr);
+  if (parsed) return formatDateTime(parsed);
+  if (fallbackDate instanceof Date) return formatDateTime(fallbackDate);
+  return formatDateTime(new Date());
+}
+
+function splitDateTimeParts(dtStr) {
+  const parsed = parseDateTime(dtStr) || new Date();
+  return {
+    Y: String(parsed.getFullYear()),
+    M: String(parsed.getMonth() + 1).padStart(2, "0"),
+    D: String(parsed.getDate()).padStart(2, "0"),
+    H: String(parsed.getHours()).padStart(2, "0"),
+    I: String(parsed.getMinutes()).padStart(2, "0")
+  };
+}
+
+function addMinutes(dtStr, deltaMinutes) {
+  const base = parseDateTime(dtStr) || new Date();
+  return formatDateTime(new Date(base.getTime() + Math.round(Number(deltaMinutes || 0) * 60_000)));
+}
+
+function minutesBetween(startStr, endStr) {
+  const a = parseDateTime(startStr);
+  const b = parseDateTime(endStr);
+  if (!a || !b) return 0;
+  return Math.round((b.getTime() - a.getTime()) / 60_000);
 }
 
 function toCnDate(dtStr) {
@@ -157,6 +179,92 @@ function toCnDate(dtStr) {
 function toIsoDate(dtStr) {
   const p = splitDateTimeParts(dtStr);
   return `${p.Y}-${p.M}-${p.D}`;
+}
+
+/**
+ * 统一推算全案三阶段（案发 -> 受案到现场 -> 来大队办案 -> 缴款结案）所有文书时间节点：
+ * 1. 案发时间 (afsj)：针对当事人，发生单方事故损坏路产的时刻
+ * 2. 受案时间 (acceptTime)：执法人员到达事故现场的时刻 -> 现场勘验笔录、现场照片、行驶证收集均在此阶段完成，且绝不晚于办案时间
+ * 3. 办案时间 (handleTime)：当事人来到大队办案的时刻 -> 询问笔录、勘验示意图入卷、调查报告审批、通知书、存根落款、损坏清单落款、送达回证、放弃承诺书均以此为准
+ * 4. 缴款/结案时间 (payTime / closeTime)：收费凭据表、结案报告、卷宗封面结案日期均以此为准，且绝不早于办案时间
+ */
+function inferCaseTimeline(input = {}, paymentInput = {}) {
+  const fallbackNow = new Date();
+  const afsj = normalizeDateTime(input.afsj, new Date(fallbackNow.getTime() - 90 * 60_000));
+
+  let acceptTime = input.acceptTime
+    ? normalizeDateTime(input.acceptTime, parseDateTime(addMinutes(afsj, 30)))
+    : addMinutes(afsj, 30);
+  if (minutesBetween(afsj, acceptTime) < 0) acceptTime = afsj;
+
+  let handleTime = input.handleTime
+    ? normalizeDateTime(input.handleTime, parseDateTime(addMinutes(acceptTime, 60)))
+    : addMinutes(acceptTime, 60);
+  if (minutesBetween(acceptTime, handleTime) < 0) handleTime = acceptTime;
+
+  const sceneGap = Math.max(0, minutesBetween(acceptTime, handleTime));
+  let defaultInquestStart;
+  let defaultInquestEnd;
+  let defaultPhotoTime;
+  if (sceneGap >= 15) {
+    defaultInquestStart = addMinutes(acceptTime, 5);
+    defaultPhotoTime = addMinutes(acceptTime, 10);
+    defaultInquestEnd = addMinutes(acceptTime, 15);
+  } else if (sceneGap > 0) {
+    const sStart = Math.floor(sceneGap * 0.2);
+    const sEnd = sceneGap;
+    const sPhoto = Math.floor((sStart + sEnd) / 2);
+    defaultInquestStart = addMinutes(acceptTime, sStart);
+    defaultPhotoTime = addMinutes(acceptTime, sPhoto);
+    defaultInquestEnd = addMinutes(acceptTime, sEnd);
+  } else {
+    defaultInquestStart = acceptTime;
+    defaultPhotoTime = acceptTime;
+    defaultInquestEnd = acceptTime;
+  }
+
+  const inquestStart = input.inquestStartTime ? normalizeDateTime(input.inquestStartTime) : defaultInquestStart;
+  const inquestEnd = input.inquestEndTime ? normalizeDateTime(input.inquestEndTime) : defaultInquestEnd;
+  const photoTime = input.photoTime ? normalizeDateTime(input.photoTime) : defaultPhotoTime;
+
+  const inquiryStart = input.inquiryStartTime ? normalizeDateTime(input.inquiryStartTime) : handleTime;
+  const inquiryEnd = input.inquiryEndTime ? normalizeDateTime(input.inquiryEndTime) : addMinutes(inquiryStart, 10);
+
+  const rawPayTime = paymentInput?.payTime || input.payTime || input.payment?.payTime || "";
+  const defaultPayTime = addMinutes(inquiryEnd, 20);
+  let payTime = rawPayTime ? normalizeDateTime(rawPayTime, parseDateTime(defaultPayTime)) : defaultPayTime;
+  if (minutesBetween(handleTime, payTime) < 0) payTime = defaultPayTime;
+
+  const closeTime = input.closeTime ? normalizeDateTime(input.closeTime) : addMinutes(payTime, 5);
+
+  return {
+    afsj,
+    afDateIso: toIsoDate(afsj),
+    afDateCn: toCnDate(afsj),
+    acceptTime,
+    acceptDateIso: toIsoDate(acceptTime),
+    acceptDateCn: toCnDate(acceptTime),
+    inquestStart,
+    inquestEnd,
+    inquestDateIso: toIsoDate(inquestStart),
+    inquestDateCn: toCnDate(inquestStart),
+    photoTime,
+    photoDateIso: toIsoDate(photoTime),
+    photoDateCn: toCnDate(photoTime),
+    handleTime,
+    handleDateIso: toIsoDate(handleTime),
+    handleDateCn: toCnDate(handleTime),
+    inquiryStart,
+    inquiryEnd,
+    inquiryDateIso: toIsoDate(inquiryStart),
+    inquiryDateCn: toCnDate(inquiryStart),
+    payTime,
+    payDateIso: toIsoDate(payTime),
+    payDateCn: toCnDate(payTime),
+    closeTime,
+    closeDateIso: toIsoDate(closeTime),
+    closeDateCn: toCnDate(closeTime)
+  };
 }
 
 function inferCarLocation(plateNo = "", partyAddress = "") {
@@ -214,8 +322,9 @@ function buildBasicInfoPayload(input, userInfo = {}) {
 
   const loss = formatRoadLossSummary(input.roadDamageList || []);
   const sexCode = input.partySex === "女" || input.partySex === "1" ? "1" : "0";
-  const afsj = input.afsj;
-  const acceptTime = input.acceptTime || addMinutes(afsj, 30);
+  const timeline = inferCaseTimeline(input);
+  const afsj = timeline.afsj;
+  const acceptTime = timeline.acceptTime;
   const afdd = String(input.afdd || "").trim();
   const workUnit = String(input.partyUnitPosition || "个体").trim();
   const occupation = String(input.occupation || "驾驶员").trim();
@@ -313,13 +422,14 @@ function buildBasicInfoPayload(input, userInfo = {}) {
   };
 }
 
-function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
+function buildAllCompensationPayloads({ input, paymentInput = {}, caseNumber, brigade }) {
   const off1 = brigade.officers.find((o) => o.name === input.mainOfficer) || brigade.officers[0];
   const off2 = brigade.officers.find((o) => o.name === input.subOfficer) || brigade.officers[1] || off1;
   const recorderName = input.recorder || off1.name;
   const recOfficer = brigade.officers.find((o) => o.name === recorderName) || off1;
   const leader = brigade.leader;
 
+  const timeline = inferCaseTimeline(input, paymentInput);
   const loss = formatRoadLossSummary(input.roadDamageList || []);
   const party = String(input.party || "").trim();
   const sexText = input.partySex === "女" || input.partySex === "1" ? "女" : "男";
@@ -332,8 +442,20 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
   const plate = String(input.vehicleShipId || "").trim();
   const vType = String(input.vehicleShipType || "小型轿车").trim();
   const carLocation = input.carLocation || inferCarLocation(plate, addr);
-  const afsj = input.afsj;
-  const acceptTime = input.acceptTime || addMinutes(afsj, 30);
+  const {
+    afsj,
+    acceptTime,
+    acceptDateCn,
+    inquestStart,
+    inquestEnd,
+    photoTime,
+    inquiryStart,
+    inquiryEnd,
+    handleDateIso,
+    handleDateCn,
+    closeDateCn,
+    closeTime
+  } = timeline;
   const afdd = String(input.afdd || "").trim();
   const weather = String(input.weather || "晴").trim();
 
@@ -341,15 +463,6 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
   const ownerName = ownerIsSelf ? party : String(input.vehicleOwnerName).trim();
   const ownerAddr = ownerIsSelf ? addr : String(input.vehicleOwnerAddress || addr).trim();
   const ownerTel = ownerIsSelf ? tel : String(input.vehicleOwnerTel || tel).trim();
-
-  const inquestStart = input.inquestStartTime || addMinutes(acceptTime, 10);
-  const inquestEnd = input.inquestEndTime || addMinutes(inquestStart, 8);
-  const photoTime = input.photoTime || addMinutes(inquestEnd, 5);
-  const inquiryStart = input.inquiryStartTime || addMinutes(inquestEnd, 15);
-  const inquiryEnd = input.inquiryEndTime || addMinutes(inquiryStart, 10);
-  const handleDateIso = toIsoDate(inquiryStart);
-  const handleDateCn = toCnDate(inquiryStart);
-  const afDateCn = toCnDate(afsj);
 
   const staffs = `${off1.name},${off2.name}`;
   const certificateIds = `${off1.cardNo},${off2.cardNo}`;
@@ -449,7 +562,7 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
       approveOpinions: "",
       approveTime: "",
       secondApproveOpinions: "",
-      date: handleDateCn,
+      date: closeDateCn,
       secondApproveTime: "",
       note: "\\",
       partyType: "",
@@ -464,7 +577,7 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
     startDataTime: inquiryStart,
     endTime: inquiryEnd,
     index: "1",
-    inquiryAddress: afdd,
+    inquiryAddress: input.inquiryAddress || brigade.servedAddress || afdd,
     inquiryStaff: [off1.name, off2.name],
     recordStaff: [recOfficer.name],
     inquiried: party,
@@ -566,10 +679,10 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
       "pictures-1": JSON.stringify(slots),
       zjly: "当事人提供",
       sjdd: afdd,
-      sjtime: afDateCn,
+      sjtime: acceptDateCn,
       partyj: "",
-      date: afDateCn,
-      Date: afDateCn,
+      date: acceptDateCn,
+      Date: acceptDateCn,
       titleDocName
     };
   };
@@ -719,9 +832,12 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
     aY2: hd.Y, aM2: hd.M, aD2: hd.D
   };
 
-  const makeVoucherDoc = ({ payTime, payNumber, voucherStorageId = "" }) => {
+  const makeVoucherDoc = ({ payTime: explicitPayTime, payNumber, voucherStorageId = "" } = {}) => {
     const af = splitDateTimeParts(afsj);
-    const pt = splitDateTimeParts(payTime || addMinutes(inquiryEnd, 30));
+    const resolvedPay = explicitPayTime
+      ? inferCaseTimeline(input, { payTime: explicitPayTime }).payTime
+      : timeline.payTime;
+    const pt = splitDateTimeParts(resolvedPay);
     return {
       caseName: caseNameFull,
       afsj,
@@ -739,11 +855,14 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
 
   const closingReportDoc = { ...stageForms.CLOSING };
 
-  const makeArchivePayloads = ({ totalPages = 15, photoPages = 2, sketchPages = 1, closeDateStr = "" }) => {
+  const makeArchivePayloads = ({ totalPages = 15, photoPages = 2, sketchPages = 1, closeDateStr = "" } = {}) => {
     const textPages = Math.max(1, totalPages - photoPages - sketchPages);
     const noMatch = String(caseNumber || "").match(/〕(\d+)号/);
     const seq = noMatch ? noMatch[1].padStart(4, "0") : "0001";
-    const year = hd.Y;
+    const yearMatch = String(caseNumber || "").match(/〔(\d{4})〕/);
+    const resolvedClose = closeDateStr ? closeDateStr.slice(0, 16) : closeTime;
+    const closeParts = splitDateTimeParts(resolvedClose);
+    const year = yearMatch ? yearMatch[1] : closeParts.Y;
     return {
       backupDoc: {
         beikaoDes: `本卷共有文件材料${toChineseCount(totalPages)}页，其中文字材料${toChineseCount(textPages)}页， 照片${toChineseCount(photoPages)}张，附图${toChineseCount(sketchPages)}张。`,
@@ -755,7 +874,7 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
         caseName: caseNameFull,
         party,
         acceptTime: afsj,
-        closeDate: closeDateStr ? closeDateStr.slice(0, 16) : `${handleDateIso} 15:00`,
+        closeDate: resolvedClose,
         oName: brigade.organName,
         staff: staffs,
         closeResult: `当事人${party}自觉缴纳赔（补）偿费人民币：${loss.payFixed}。`,
@@ -770,7 +889,42 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
     };
   };
 
+  const catalogDateByDocId = {
+    [COMPENSATION_FLOW.docs.INQUEST]: timeline.inquestDateIso,
+    [COMPENSATION_FLOW.docs.ATTACHMENT]: timeline.acceptDateIso,
+    [COMPENSATION_FLOW.docs.SCENE_PHOTO]: timeline.photoDateIso,
+    [COMPENSATION_FLOW.docs.INQUIRY]: timeline.inquiryDateIso,
+    [COMPENSATION_FLOW.docs.SKETCH]: timeline.handleDateIso,
+    [COMPENSATION_FLOW.docs.REPORT]: timeline.handleDateIso,
+    [COMPENSATION_FLOW.docs.NOTICE]: timeline.handleDateIso,
+    [COMPENSATION_FLOW.docs.NOTICE_STUB]: timeline.handleDateIso,
+    [COMPENSATION_FLOW.docs.DAMAGE_LIST]: timeline.handleDateIso,
+    [COMPENSATION_FLOW.docs.DELIVERY]: timeline.handleDateIso,
+    [COMPENSATION_FLOW.docs.WAIVER]: timeline.handleDateIso,
+    [COMPENSATION_FLOW.docs.VOUCHER]: timeline.payDateIso,
+    [COMPENSATION_FLOW.docs.CLOSING_REPORT]: timeline.closeDateIso
+  };
+
+  const calibrateCatalogDates = (catalogList = []) =>
+    (Array.isArray(catalogList) ? catalogList : []).map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const docId = String(item.docId || "");
+      let dateIso = catalogDateByDocId[docId] || "";
+      if (!dateIso) {
+        const title = String(item.name || item.docTypeName || "");
+        if (/勘验检查笔录/.test(title)) dateIso = timeline.inquestDateIso;
+        else if (/行驶证|驾驶证|身份证|证据材料附件/.test(title)) dateIso = timeline.acceptDateIso;
+        else if (/现场照片/.test(title)) dateIso = timeline.photoDateIso;
+        else if (/询问笔录/.test(title)) dateIso = timeline.inquiryDateIso;
+        else if (/示意图|调查报告|通知书|损坏.*清单|送达回证|放弃.*承诺书/.test(title)) dateIso = timeline.handleDateIso;
+        else if (/收费凭据/.test(title)) dateIso = timeline.payDateIso;
+        else if (/结案报告/.test(title)) dateIso = timeline.closeDateIso;
+      }
+      return dateIso ? { ...item, completeTime: dateIso } : item;
+    });
+
   return {
+    timeline,
     loss,
     stageForms,
     docs: {
@@ -787,13 +941,21 @@ function buildAllCompensationPayloads({ input, caseNumber, brigade }) {
       waiverDoc,
       makeVoucherDoc,
       closingReportDoc,
-      makeArchivePayloads
+      makeArchivePayloads,
+      calibrateCatalogDates
     }
   };
 }
 
 module.exports = {
   COMPENSATION_FLOW,
+  parseDateTime,
+  normalizeDateTime,
+  addMinutes,
+  minutesBetween,
+  toCnDate,
+  toIsoDate,
+  inferCaseTimeline,
   toChineseCurrency,
   toChineseCount,
   inferCarLocation,

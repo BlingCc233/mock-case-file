@@ -15,6 +15,8 @@ const {
 const { createCredentialsVault } = require("../electron/credentials.cjs");
 const { SEALS } = require("../electron/signing-accounts.cjs");
 const {
+  COMPENSATION_FLOW,
+  inferCaseTimeline,
   toChineseCurrency,
   formatRoadLossSummary,
   buildBasicInfoPayload,
@@ -94,6 +96,145 @@ test("templates generate compliant payloads with non-tax account & non-self owne
   assert.equal(all.docs.inquiryDoc.quList.length, 10);
   assert.match(all.docs.inquiryDoc.quList[5].answer, /西宁某运输有限公司/);
   assert.equal(all.docs.makeDeliveryDoc("公路赔（补）偿通知书").list[0].a_name, "公路赔（补）偿通知书");
+});
+
+test("three-stage timeline (afsj -> acceptTime -> handleTime -> payTime) infers every document timestamp accurately", () => {
+  // Four distinct calendar days to prove zero cross-contamination across afsj, acceptTime, handleTime, and payTime:
+  // - 案发时间 (afsj):       2026-12-19 23:40 (当事人深夜出事)
+  // - 受案时间 (acceptTime): 2026-12-20 00:10 (跨零点执法人员到达现场：勘验笔录、现场照片、行驶证收集)
+  // - 办案时间 (handleTime): 2026-12-22 09:30 (两天后当事人来大队办案：询问笔录、勘验图、报告、通知书、存根、清单、回证、承诺书)
+  // - 缴款时间 (payTime):    2026-12-23 10:15 (次日缴款结案归档：收费凭据表、结案报告、卷宗封面结案日期)
+  const input = {
+    mainOfficer: "段小燕",
+    subOfficer: "张景雲",
+    recorder: "张景雲",
+    afsj: "2026-12-19 23:40",
+    acceptTime: "2026-12-20 00:10",
+    handleTime: "2026-12-22 09:30",
+    afdd: "G6京藏高速公路（北京至西藏）K1781+200m 往平安方向",
+    party: "张新宇",
+    partySex: "男",
+    partyAge: 36,
+    partyIdNo: "630105199010081613",
+    partyTel: "13389756036",
+    partyAddress: "青海省西宁市城西区海晏路36号",
+    vehicleShipId: "青AH661H",
+    vehicleShipType: "小型轿车",
+    roadDamageList: [{ id: "234", roadLcName: "双波形梁护栏板", roadLcPrice: "455", roadLcUnit: "米", quantity: 4 }]
+  };
+  const paymentInput = { payTime: "2026-12-23 10:15", payNumber: "0011209999" };
+
+  const basic = buildBasicInfoPayload(input, { organId: REAL_BRIGADE.organId });
+  assert.equal(basic.afsj, "2026-12-19 23:40");
+  assert.equal(basic.acceptTime, "2026-12-20 00:10");
+
+  const all = buildAllCompensationPayloads({
+    input,
+    paymentInput,
+    caseNumber: "青韵高路赔（补）〔2026〕60号",
+    brigade: REAL_BRIGADE
+  });
+
+  // 1. 现场阶段（受案时间 2026-12-20 00:10 后在现场完成）
+  assert.equal(all.docs.inquestDoc.inquestStartTime, "2026-12-20 00:15");
+  assert.equal(all.docs.inquestDoc.inquestEndTime, "2026-12-20 00:25");
+  assert.equal(all.docs.inquestDoc.aD1, "20");
+  assert.equal(all.docs.inquestDoc.aD2, "20");
+
+  const scenePhotoDoc = all.docs.makeScenePhotoDoc([{ storageId: "sid-1" }]);
+  assert.equal(scenePhotoDoc.pTime, "2026-12-20 00:20");
+
+  const travelDoc = all.docs.makeAttachmentDoc("行驶证", ["sid-dl"]);
+  assert.equal(travelDoc.sjtime, "2026年12月20日");
+  assert.equal(travelDoc.date, "2026年12月20日");
+  assert.equal(travelDoc.Date, "2026年12月20日");
+
+  // 2. 大队办案阶段（办案时间 2026-12-22 09:30 在大队处理大厅完成）
+  assert.equal(all.docs.inquiryDoc.startDataTime, "2026-12-22 09:30");
+  assert.equal(all.docs.inquiryDoc.endTime, "2026-12-22 09:40");
+  assert.equal(all.docs.inquiryDoc.aD1, "22");
+  assert.equal(all.docs.inquiryDoc.inquiryAddress, REAL_BRIGADE.servedAddress);
+  assert.match(all.docs.inquiryDoc.quList[3].question, /2026-12-19 23:40/);
+  assert.match(all.docs.inquiryDoc.quList[6].answer, /2026-12-19 23:40/);
+
+  assert.equal(all.docs.noticeDoc.makeDate, "2026-12-22");
+  assert.equal(all.docs.noticeDoc.aD1, "22");
+  assert.match(all.docs.noticeDoc.factDescription, /^2026-12-19 23:40,/);
+
+  assert.equal(all.docs.noticeStubDoc.afsj, "2026-12-20 00:10"); // 存根表头填受案时间
+  assert.match(all.docs.noticeStubDoc.caseSituation, /^2026-12-19 23:40,/); // 事实认定填案发时间
+  assert.equal(all.docs.noticeStubDoc.time, "2026-12-22"); // 落款盖章填办案日期
+  assert.equal(all.docs.noticeStubDoc.aD1, "22");
+
+  assert.equal(all.docs.damageListDoc.time, "2026-12-19 23:40"); // 表内时间填案发时间
+  assert.equal(all.docs.damageListDoc.date, "2026年12月22日"); // 落款盖章填办案日期
+  assert.equal(all.docs.damageListDoc.aD1, "22");
+
+  const delivNotice = all.docs.makeDeliveryDoc("公路赔（补）偿通知书");
+  const delivList = all.docs.makeDeliveryDoc("公路路产损坏赔（补）偿清单");
+  assert.equal(delivNotice.list[0].c_date, "2026年12月22日");
+  assert.equal(delivNotice.time, "2026-12-22");
+  assert.equal(delivList.list[0].c_date, "2026年12月22日");
+  assert.equal(delivList.aD1, "22");
+
+  assert.equal(all.docs.waiverDoc.startDataTime, "2026年12月22日");
+  assert.equal(all.docs.waiverDoc.date, "2026年12月22日");
+  assert.equal(all.docs.waiverDoc.aD1, "22");
+  assert.equal(all.docs.waiverDoc.aD2, "22");
+
+  // 3. 缴款结案与归档阶段（2026-12-23 10:15）
+  const voucher = all.docs.makeVoucherDoc(paymentInput);
+  assert.equal(voucher.afsj, "2026-12-19 23:40");
+  assert.equal(voucher.aD1, "19");
+  assert.equal(voucher.payTime, "2026-12-23 10:15");
+  assert.equal(voucher.aD2, "23");
+
+  assert.equal(all.stageForms.CLOSING.date, "2026年12月23日");
+  assert.equal(all.docs.closingReportDoc.date, "2026年12月23日");
+
+  const archive = all.docs.makeArchivePayloads({ totalPages: 15, photoPages: 2, sketchPages: 1 });
+  assert.equal(archive.coverForm.acceptTime, "2026-12-19 23:40");
+  assert.equal(archive.coverForm.closeDate, "2026-12-23 10:20");
+  assert.equal(archive.coverForm.bh, "20260060");
+
+  // 卷内目录每份文书日期按各自阶段准确落位
+  const calibrated = all.docs.calibrateCatalogDates([
+    { docId: COMPENSATION_FLOW.docs.ARCHIVE_COVER, name: "卷宗封面", completeTime: "" },
+    { docId: COMPENSATION_FLOW.docs.INQUIRY, name: "询问笔录（当事人)(第1次)", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.INQUEST, name: "公路赔（补）偿案件勘验检查笔录", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.ATTACHMENT, name: "行驶证", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.SCENE_PHOTO, name: "现场照片", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.SKETCH, name: "现场勘验示意图", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.REPORT, name: "案件调查报告", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.DAMAGE_LIST, name: "公路路产损坏赔（补）偿清单（新DT）", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.DELIVERY, name: "送达回证", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.VOUCHER, name: "收费凭据表", completeTime: "2099-01-01" },
+    { docId: COMPENSATION_FLOW.docs.CLOSING_REPORT, name: "公路赔（补）偿案件结案报告", completeTime: "2099-01-01" }
+  ]);
+  assert.equal(calibrated[0].completeTime, "");
+  assert.equal(calibrated[1].completeTime, "2026-12-22"); // 询问笔录 -> 办案日
+  assert.equal(calibrated[2].completeTime, "2026-12-20"); // 勘验笔录 -> 受案现场日
+  assert.equal(calibrated[3].completeTime, "2026-12-20"); // 行驶证 -> 受案现场日
+  assert.equal(calibrated[4].completeTime, "2026-12-20"); // 现场照片 -> 受案现场日
+  assert.equal(calibrated[5].completeTime, "2026-12-22"); // 勘验示意图 -> 办案日
+  assert.equal(calibrated[6].completeTime, "2026-12-22"); // 调查报告 -> 办案日
+  assert.equal(calibrated[7].completeTime, "2026-12-22"); // 损坏清单 -> 办案日
+  assert.equal(calibrated[8].completeTime, "2026-12-22"); // 送达回证 -> 办案日
+  assert.equal(calibrated[9].completeTime, "2026-12-23"); // 收费凭据表 -> 缴款日
+  assert.equal(calibrated[10].completeTime, "2026-12-23"); // 结案报告 -> 结案日
+
+  // 4. 紧凑时间间隔（受案后 8 分钟即到大队办案）：现场时间自动收敛，绝不越过办案时间
+  const tight = inferCaseTimeline({
+    afsj: "2026-12-26 14:00",
+    acceptTime: "2026-12-26 14:10",
+    handleTime: "2026-12-26 14:18"
+  });
+  assert.ok(tight.acceptTime <= tight.inquestStart);
+  assert.ok(tight.inquestStart <= tight.photoTime);
+  assert.ok(tight.photoTime <= tight.inquestEnd);
+  assert.ok(tight.inquestEnd <= tight.handleTime);
+  assert.equal(tight.inquiryStart, "2026-12-26 14:18");
+  assert.equal(tight.payTime, "2026-12-26 14:48");
 });
 
 test("credentials vault stores signing credentials, saved case credentials, and login history", () => {
@@ -224,7 +365,12 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
     failAtDocKey: "公路赔（补）偿通知书（存根）",
     caseStatus: "办理中",
     completeLink: "",
-    sealAccounts: {}
+    sealAccounts: {},
+    activeSignSessions: 0,
+    peakSignConcurrency: 0,
+    stampedReportDates: [],
+    savedCatalog: null,
+    savedCoverForm: null
   };
 
   const server = http.createServer((req, res) => {
@@ -274,7 +420,11 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
       if (u.pathname.startsWith("/case/doc/caseBasicInfo/updateLinkInfoByCaseIdAndLinkTypeId/")) return json(true);
       if (u.pathname.startsWith("/case/doc/linkData/findByCaseIdAndLinkTypeId/")) return json(null);
       if (u.pathname === "/case/doc/linkData/saveOrUpdateLink") {
-        if (bodyStr.includes("juanyeNo")) state.caseStatus = "已归档";
+        if (bodyStr.includes("juanyeNo")) {
+          state.caseStatus = "已归档";
+          const p = new URLSearchParams(bodyStr);
+          state.savedCoverForm = JSON.parse(p.get("formData") || "{}");
+        }
         if (bodyStr.includes("closeSituation")) {
           // Stage 5 closing creates closing report PDF
           const closingDocId = "64113850eae14777c3211aec159dcbd1";
@@ -318,7 +468,10 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
         return json([{ returnName: "赔补偿领导审批", returnValue: ["部门负责人"] }]);
       }
       if (u.pathname === "/case/doc/data/handleTJApproveDoc") return json(true);
-      if (u.pathname === "/case/sys/file/dzqzSh") return json(true);
+      if (u.pathname === "/case/sys/file/dzqzSh") {
+        state.stampedReportDates.push(u.searchParams.get("date"));
+        return json(true);
+      }
       if (u.pathname === "/case/doc/data/handleApproveDoc") {
         const p = new URLSearchParams(bodyStr);
         for (const list of state.docsByDocId.values()) {
@@ -341,6 +494,8 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
         const fileId = p.get("filePath");
         const viewId = `vid_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
         state.signSessions.set(viewId, { fileId, accounts: [] });
+        state.activeSignSessions += 1;
+        state.peakSignConcurrency = Math.max(state.peakSignConcurrency, state.activeSignSessions);
         res.writeHead(200, { "Content-Type": "text/html", "Set-Cookie": ["JSESSIONID=testcookie; Path=/"] });
         return res.end(`<script>var viewId = "${viewId}"; var appId = "app-test-123456"; var imageMultiple = 2; var imgSize = 1; var imgList = ["${origin}/H5PDF/page1.png"];</script>`);
       }
@@ -357,6 +512,7 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
       if (u.pathname === "/H5PDF/pdfShow/startSignAndCallBack") {
         const p = new URLSearchParams(bodyStr);
         const sess = state.signSessions.get(p.get("viewId"));
+        state.activeSignSessions = Math.max(0, state.activeSignSessions - 1);
         if (state.failAtDocKey && sess.fileId.includes("dd-51cb8f")) {
           state.failAtDocKey = "";
           res.writeHead(502);
@@ -372,8 +528,16 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ CODE: "0", MSG: "签章成功" }));
       }
+      if (u.pathname === "/case/doc/docCatalog/saveOrUpdateDocCatalogList") {
+        state.savedCatalog = JSON.parse(bodyStr || "[]");
+        return json(true);
+      }
       if (u.pathname.startsWith("/case/doc/docCatalog/")) {
-        return json([{ num: "1", name: "卷宗封面", page: "1" }, { num: "2", name: "询问笔录", page: "2-3" }]);
+        return json([
+          { num: "1", name: "卷宗封面", docId: COMPENSATION_FLOW.docs.ARCHIVE_COVER, page: "1", completeTime: "" },
+          { num: "2", name: "询问笔录", docId: COMPENSATION_FLOW.docs.INQUIRY, page: "2-3", completeTime: "2099-01-01" },
+          { num: "3", name: "勘验检查笔录", docId: COMPENSATION_FLOW.docs.INQUEST, page: "4", completeTime: "2099-01-01" }
+        ]);
       }
       res.writeHead(404);
       res.end("not found");
@@ -415,7 +579,10 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
       signingOrigin: origin,
       vault,
       rootDir: path.resolve(__dirname, ".."),
-      recognize: async () => ({ width: 1190, height: 1684, lines: [] })
+      recognize: async () => {
+        await new Promise((r) => setTimeout(r, 25));
+        return { width: 1190, height: 1684, lines: [] };
+      }
     });
     const journal = createCaseJournal({ userDataDir: tmpDir });
     const runner = createCompensationRunner({ apiClient, signingClient, journal });
@@ -430,6 +597,7 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
       subSignerOverride: "张景雲",
       afsj: "2026-12-26 14:00",
       acceptTime: "2026-12-26 14:20",
+      handleTime: "2026-12-28 09:30",
       afdd: "G6京藏高速公路（北京至西藏）K1781+200m 往平安方向",
       party: "测试当事人",
       partySex: "男",
@@ -483,6 +651,7 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
     assert.equal(state.filingCalls, 1, "must NOT file a duplicate case on resume");
     assert.equal(state.uploadCalls, 3, "must NOT re-upload already journaled evidence");
     assert.equal(phaseA.completedDocs.length, 12);
+    assert.ok(state.peakSignConcurrency >= 3, `expected concurrent H5 signing sessions >= 3, got ${state.peakSignConcurrency}`);
     // Verify the two 送达回证 have distinct signed storageIds!
     assert.notEqual(phaseA.completedDocs[9].storageId, phaseA.completedDocs[10].storageId);
     assert.match(phaseA.completedDocs[9].storageId, /-signed$/);
@@ -492,12 +661,17 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
     const phaseB = await runner.finalizeCaseArchive({
       caseId: phaseA.caseId,
       input: simInput,
-      paymentInput: { payNumber: "0011208888", payTime: "2026-12-26 15:30", voucherPhoto: { buffer: tinyPng, fileName: "v.png" } },
+      paymentInput: { payNumber: "0011208888", payTime: "2026-12-28 15:30", voucherPhoto: { buffer: tinyPng, fileName: "v.png" } },
       mainToken: "valid-sim-token",
       mainUserInfo: { username: "韵家口高大", organId: SIM_BRIGADE.organId, organName: SIM_BRIGADE.organName }
     });
     assert.equal(phaseB.ok, true);
     assert.equal(phaseB.caseStatus, "已归档");
+    assert.deepEqual(state.stampedReportDates, ["2026年12月28日"]);
+    assert.equal(state.savedCoverForm?.acceptTime, "2026-12-26 14:00");
+    assert.equal(state.savedCoverForm?.closeDate, "2026-12-28 15:35");
+    assert.equal(state.savedCatalog?.[1]?.completeTime, "2026-12-28"); // 询问笔录 -> 办案日
+    assert.equal(state.savedCatalog?.[2]?.completeTime, "2026-12-26"); // 勘验笔录 -> 受案现场日
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

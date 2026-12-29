@@ -9,7 +9,7 @@ import "@fontsource/barlow-condensed/800.css";
 import "./styles.css";
 import morphdom from "morphdom";
 import { appView, derive, loadingView, STEPS } from "./views.js";
-import { nowFormatted, readFileAsDataUrl } from "./format.js";
+import { addMinutesFormatted, formatDateObj, nowFormatted, parseDateTime, previewTimeline, readFileAsDataUrl } from "./format.js";
 import { previewApi } from "./preview-api.js";
 
 const api = () => window.compensationDesk || previewApi;
@@ -30,10 +30,22 @@ async function callApi(method, payload) {
 
 const emptyEvidence = () => ({ driverLicensePhotos: [], vehicleLicensePhotos: [], scenePhotos: [], sketchPhoto: null, sketchDesc: "" });
 
+function defaultArchivePayTime(handleTimeStr) {
+  const hd = parseDateTime(handleTimeStr, { requireTime: true });
+  if (!hd) return nowFormatted(0);
+  const now = new Date();
+  const sameDay = hd.getFullYear() === now.getFullYear()
+    && hd.getMonth() === now.getMonth()
+    && hd.getDate() === now.getDate();
+  if (sameDay && now.getTime() >= hd.getTime()) return formatDateObj(now);
+  return addMinutesFormatted(handleTimeStr, 30);
+}
+
 /** Everything that belongs to one case; a fresh copy starts the next one so nothing leaks across. */
 const emptyCase = () => ({
-  afsj: nowFormatted(-60),
-  acceptTime: nowFormatted(-30),
+  afsj: nowFormatted(-90),
+  acceptTime: nowFormatted(-60),
+  handleTime: nowFormatted(0),
   weather: "晴",
   party: "",
   partySex: "男",
@@ -53,7 +65,7 @@ const emptyCase = () => ({
   vehicleOwnerAddress: "",
   roadDamageList: [],
   evidence: emptyEvidence(),
-  payment: { payNumber: "", payTime: nowFormatted(0), voucherPhoto: null }
+  payment: { payNumber: "", payTime: nowFormatted(30), payTimeCustom: false, voucherPhoto: null }
 });
 
 const state = {
@@ -361,8 +373,10 @@ function validate() {
     document.querySelector(`[aria-invalid="true"]`)?.focus();
     return false;
   };
-  const missingScene = ["afdd", "afsj", "acceptTime"].filter((k) => !String(f[k] || "").trim());
-  if (missingScene.length) return fail("请完整填写案发地点、案发时间与受案时间。", "scene", missingScene);
+  const missingScene = ["afdd", "afsj", "acceptTime", "handleTime"].filter((k) => !String(f[k] || "").trim());
+  if (missingScene.length) return fail("请完整填写案发地点、案发时间、受案时间与办案时间。", "scene", missingScene);
+  const tl = previewTimeline(f);
+  if (tl.error) return fail(tl.error, "scene", tl.badFields);
   if (v.missingParty.length) return fail("请完整填写当事人姓名、身份证号、联系电话、住址与肇事车牌号。", "party", v.missingParty);
   if (!f.roadDamageList.length) return fail("请至少选择一项损坏公路路产。", "loss", ["roadDamageList"]);
   if (!v.sim && f.mainOfficer === f.subOfficer) return fail("行政执法须至少两名执法人员，主办与协办不能为同一人。", "crew");
@@ -397,6 +411,18 @@ async function runPrepare() {
 
 async function runArchive() {
   if (!state.result?.caseId || state.running) return;
+  const payDt = parseDateTime(state.form.payment.payTime, { requireTime: true });
+  const handleDt = parseDateTime(state.form.handleTime, { requireTime: true });
+  if (!payDt) {
+    state.archiveError = "请按 YYYY-MM-DD HH:mm 格式填写缴款时间。";
+    render();
+    return;
+  }
+  if (handleDt && payDt.getTime() < handleDt.getTime()) {
+    state.archiveError = "缴款时间不能早于来大队办案时间。";
+    render();
+    return;
+  }
   const { loginAccount, recorder } = runContext();
   Object.assign(state, { running: true, runKind: "archive", archiveError: "", progressStep: 0, progressTotal: 5 });
   render();
@@ -493,7 +519,13 @@ const actions = {
   "close-login-modal": closeLoginModal,
   "open-signing-modal": () => { state.signingModal = true; render(); },
   "close-signing-modal": () => { state.signingModal = false; render(); },
-  "open-archive": () => { state.archiveOpen = true; render(); },
+  "open-archive": () => {
+    if (!state.form.payment.payTimeCustom || !String(state.form.payment.payTime || "").trim()) {
+      state.form.payment.payTime = defaultArchivePayTime(state.form.handleTime);
+    }
+    state.archiveOpen = true;
+    render();
+  },
   "close-archive": () => { state.archiveOpen = false; render(); },
   "close-pdf-modal": () => { closePdf(); render(); },
   "toggle-opinion": () => {
@@ -574,7 +606,12 @@ root.addEventListener("input", (event) => {
     state.searchQuery = el.value;
     return schedule();
   }
-  if (el.dataset.payBind) state.form.payment[el.dataset.payBind] = el.value;
+  if (el.dataset.payBind) {
+    state.form.payment[el.dataset.payBind] = el.value;
+    if (el.dataset.payBind === "payTime") {
+      state.form.payment.payTimeCustom = Boolean(el.value.trim());
+    }
+  }
   if (el.dataset.loginBind === "username" && state.loginModal) {
     state.loginModal.username = el.value;
     return;
@@ -583,6 +620,16 @@ root.addEventListener("input", (event) => {
   if (!key) return;
   state.form[key] = el.value;
   state.invalid.delete(key);
+  if (key === "afsj" || key === "acceptTime" || key === "handleTime") {
+    if (key === "handleTime" && !state.form.payment.payTimeCustom && parseDateTime(el.value, { requireTime: true })) {
+      state.form.payment.payTime = defaultArchivePayTime(el.value);
+    }
+    if (!previewTimeline(state.form).error) {
+      state.invalid.delete("afsj");
+      state.invalid.delete("acceptTime");
+      state.invalid.delete("handleTime");
+    }
+  }
   schedule();
 });
 

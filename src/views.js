@@ -1,4 +1,4 @@
-import { esc, money, parseLocation, toChineseCurrency } from "./format.js";
+import { cnDate, cnDateOnly, esc, money, parseLocation, previewTimeline, toChineseCurrency } from "./format.js";
 import { assetGlyph, brandMark, icon, seal, shield } from "./art.js";
 
 /** The twelve documents of the pre-signature run, with the progress step that produces each. */
@@ -19,7 +19,7 @@ export const MANIFEST = [
 
 export const STEPS = [
   { id: "crew", name: "编组", title: "本案由谁承办", sub: "两名执法人员。证件号与手写名章随人自动对应。", tab: "notice" },
-  { id: "scene", name: "现场", title: "事情发生在哪里", sub: "选辖区路段或直接填写桩号，路牌会跟着更新。", tab: "notice" },
+  { id: "scene", name: "现场", title: "时间与案发地点", sub: "案发（当事人出事）、受案（我们到现场）、办案（来大队办案）三段时间自动推算全卷文书。", tab: "notice" },
   { id: "party", name: "当事人", title: "当事人与车辆", sub: "录入一次，全部文书同步。也可以直接拖入身份证照片。", tab: "inquiry" },
   { id: "loss", name: "路产", title: "损坏了哪些路产", sub: "按青海省公路路产赔（补）偿标准自动计价。", tab: "list" },
   { id: "proof", name: "证据", title: "留下证据", sub: "照片按大队归档规制自动排版配文。", tab: "notice" },
@@ -62,21 +62,23 @@ export function derive(state) {
   const mainCa = hasCa(mainSigner);
   const subCa = hasCa(subSigner);
   const crewOk = mainCa && subCa && (sim || form.mainOfficer !== form.subOfficer);
+  const timeline = previewTimeline(form);
+  const sceneOk = Boolean(form.afdd && form.afsj && form.acceptTime && form.handleTime && !timeline.error);
   const missingParty = PARTY_REQUIRED.filter((k) => !String(form[k] || "").trim());
   const done = {
     crew: crewOk,
-    scene: Boolean(form.afsj && form.acceptTime && form.afdd),
+    scene: sceneOk,
     party: missingParty.length === 0,
     loss: form.roadDamageList.length > 0,
     proof: photos + scene + sketch > 0
   };
   return {
     sim, brigade, offMain, offSub, mainSigner, subSigner, recorder, verified, hasCa, mainCa, subCa,
-    total, upper: toChineseCurrency(total), loginAccount, photos, scene, sketch, missingParty, done,
+    total, upper: toChineseCurrency(total), loginAccount, photos, scene, sketch, missingParty, timeline, done,
     online: Boolean(sessions[loginAccount]?.hasCachedToken),
     leaderOnline: Boolean(sessions["史正健"]?.hasCachedToken),
     recorderSeal: form.recorderRole === "sub" ? subSigner : mainSigner,
-    ready: crewOk && Boolean(form.afsj && form.acceptTime && form.afdd) && missingParty.length === 0 && form.roadDamageList.length > 0,
+    ready: crewOk && sceneOk && missingParty.length === 0 && form.roadDamageList.length > 0,
     phase: state.running && state.runKind === "prepare" ? "running" : state.runError ? "error" : state.result ? "done" : "idle"
   };
 }
@@ -229,9 +231,10 @@ function crewStage(state, v) {
 
 /* ------------------------------------------------------------------ 2 scene */
 
-function sceneStage(state) {
+function sceneStage(state, v) {
   const f = state.form;
   const loc = parseLocation(f.afdd);
+  const tl = v.timeline;
   return `
     <div class="sign" aria-hidden="true">
       <div class="sign-stake" data-key="stake-${esc(loc.km)}-${esc(loc.m)}"><b>K${esc(loc.km || "—")}</b><span>+${esc(loc.m || "—")}</span></div>
@@ -248,14 +251,22 @@ function sceneStage(state) {
       }).join("")}
     </div>
     <div class="grid">
-      ${field(state, { key: "afdd", label: "路线、桩号与方向", required: true, span: 12, placeholder: "例：G6京藏高速公路（北京至西藏）K1781+200m 往平安方向" })}
-      ${field(state, { key: "afsj", label: "案发时间", required: true, cls: "digits", placeholder: "YYYY-MM-DD HH:mm" })}
-      ${field(state, { key: "acceptTime", label: "受案时间", required: true, cls: "digits", placeholder: "YYYY-MM-DD HH:mm" })}
+      ${field(state, { key: "afdd", label: "路线、桩号与方向", required: true, span: 8, placeholder: "例：G6京藏高速公路（北京至西藏）K1781+200m 往平安方向" })}
       <div class="field span-4">
         <span class="field-label">现场天气</span>
         ${segmented("data-weather", WEATHER.map(([w, ic]) => [w, `${icon(ic, 15)}<span>${w}</span>`]), f.weather, "现场天气")}
       </div>
-    </div>`;
+      ${field(state, { key: "afsj", label: '案发时间<small class="field-hint">当事人出事</small>', required: true, span: 4, cls: "digits", placeholder: "YYYY-MM-DD HH:mm" })}
+      ${field(state, { key: "acceptTime", label: '受案时间<small class="field-hint">我们到现场</small>', required: true, span: 4, cls: "digits", placeholder: "YYYY-MM-DD HH:mm" })}
+      ${field(state, { key: "handleTime", label: '办案时间<small class="field-hint">来大队办案</small>', required: true, span: 4, cls: "digits", placeholder: "YYYY-MM-DD HH:mm" })}
+    </div>
+    ${tl && !tl.incomplete ? `
+      <div class="timeline-preview" data-key="timeline-preview">
+        ${tl.error
+          ? `<p class="timeline-warn" role="alert">${icon("alert", 15)}<span>${esc(tl.error)}</span></p>`
+          : `<p><b>现场取证</b><span>勘验笔录 <em class="num">${esc(tl.inquestStart)}–${esc(tl.inquestEnd.slice(11))}</em> · 现场照片 <em class="num">${esc(tl.photoTime)}</em> · 行驶证收集 <em class="num">${esc(tl.acceptDateCn)}</em></span></p>
+             <p><b>大队办案</b><span>询问笔录 <em class="num">${esc(tl.inquiryStart)}–${esc(tl.inquiryEnd.slice(11))}</em> · 勘验图 / 调查报告 / 通知书 / 存根 / 损坏清单 / 送达回证 / 承诺书 <em class="num">${esc(tl.handleDateCn)}</em></span></p>`}
+      </div>` : ""}`;
 }
 
 /* ------------------------------------------------------------------ 3 party */
@@ -444,7 +455,7 @@ function sealStage(state, v) {
   const gap = (text, value) => `<em class="${value ? "" : "is-missing"}">${esc(value || text)}</em>`;
   const rows = [
     [0, "编组", v.done.crew, `${v.offMain.name}、${v.offSub.name}，记录人 ${v.recorder}`, "需两名已绑定签章的执法人员"],
-    [1, "现场", v.done.scene, `${f.afsj} · ${f.weather} · ${f.afdd}`, "时间、地点待填写"],
+    [1, "现场", v.done.scene, `案发 ${f.afsj} · 受案 ${f.acceptTime} · 办案 ${f.handleTime} · ${f.afdd}`, v.timeline?.error || "时间、地点待填写"],
     [2, "当事人", v.done.party, `${f.party} · ${f.partyTel} · ${f.vehicleShipId}`, `还有 ${v.missingParty.length} 项必填内容`],
     [3, "路产", v.done.loss, `${f.roadDamageList.length} 项，${v.upper}`, "至少选择一项"],
     [4, "证据", v.done.proof, `证照 ${v.photos} · 现场 ${v.scene} · 示意图 ${v.sketch}`, "暂无照片（可选）"]
@@ -465,25 +476,23 @@ function sealStage(state, v) {
 /* ------------------------------------------------------------------ folio */
 
 const blank = (value, placeholder) => `<span class="blank ${value ? "is-filled" : ""}">${esc(value || placeholder)}</span>`;
-const cnDate = (text) => {
-  const m = String(text || "").match(/(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
-  if (!m) return "";
-  return `${m[1]}年${Number(m[2])}月${Number(m[3])}日${m[4] ? `${Number(m[4])}时${m[5]}分` : ""}`;
-};
 const hand = (name) => `<span class="hand">${esc(name)}</span>`;
 
 function sheetNotice(state, v) {
   const f = state.form;
+  const tl = v.timeline;
+  const handleRef = (!tl?.error && tl?.handleTime) || f.handleTime || f.acceptTime;
+  const caseYear = String(handleRef || "").trim().slice(0, 4) || new Date().getFullYear();
   return `
     <h3 class="sheet-title"><small>青海省交通运输综合行政执法</small>公路赔（补）偿通知书</h3>
-    <p class="sheet-no">青韵高路赔（补）〔${new Date().getFullYear()}〕<span class="blank">　　</span>号</p>
+    <p class="sheet-no">青韵高路赔（补）〔${esc(caseYear)}〕<span class="blank">　　</span>号</p>
     <p>${blank(f.party, "当事人姓名")}：</p>
     <p class="indent">${blank(cnDate(f.afsj), "案发时间")}，你驾驶车牌号为${blank(f.vehicleShipId, "车牌号")}的${blank(f.vehicleShipType, "车辆类型")}，在${blank(f.afdd, "案发地点")}造成公路路产损坏。</p>
     <p class="indent">依据《中华人民共和国公路法》第八十五条，应缴纳赔（补）偿费人民币${blank(v.total ? v.upper : "", "金额大写")}（¥${blank(v.total ? money(v.total) : "", "0.00")}）。</p>
     <p class="indent">请缴至青海省财政厅非税收入待解缴科目。</p>
     <div class="sheet-sign">
       <p>青海省交通运输综合行政执法<br/>西宁高速支队韵家口大队</p>
-      <p>${cnDate(f.acceptTime.slice(0, 10))}</p>
+      <p>${esc(cnDateOnly(handleRef))}</p>
       <span class="sheet-seal">${seal(100)}</span>
     </div>`;
 }
@@ -491,10 +500,15 @@ function sheetNotice(state, v) {
 function sheetInquiry(state, v) {
   const f = state.form;
   const loc = parseLocation(f.afdd);
+  const tl = v.timeline;
+  const inquiryTimeText = tl && !tl.error && !tl.incomplete
+    ? `${cnDate(tl.inquiryStart)}至${Number(tl.inquiryEnd.slice(11, 13))}时${tl.inquiryEnd.slice(14, 16)}分`
+    : cnDate(f.handleTime);
+  const inquiryPlace = v.brigade?.servedAddress || f.afdd;
   return `
     <h3 class="sheet-title">询问笔录</h3>
-    <p>时间：${blank(cnDate(f.acceptTime), "受案时间")}</p>
-    <p>地点：${blank(f.afdd, "案发地点")}</p>
+    <p>时间：${blank(inquiryTimeText, "办案时间")}</p>
+    <p>地点：${blank(inquiryPlace, "大队案件处理大厅")}</p>
     <p>询问人：${esc(v.offMain.name)}、${esc(v.offSub.name)}　记录人：${esc(v.recorder)}</p>
     <p>被询问人：${blank(f.party, "姓名")}　性别：${esc(f.partySex)}　年龄：${blank(f.partyAge, "—")}</p>
     <p>身份证号：${blank(f.partyIdNo, "身份证号码")}</p>
@@ -503,7 +517,7 @@ function sheetInquiry(state, v) {
     <p><b>问：</b>肇事车辆是否为你本人所有？</p>
     <p><b>答：</b>${f.vehicleOwnerIsSelf ? "是我本人的。" : `不是，车辆所有人是${blank(f.vehicleOwnerName, "车主名称")}。`}</p>
     <p><b>问：</b>请讲一下事情经过。</p>
-    <p><b>答：</b>我驾驶${blank(f.vehicleShipId, "车牌号")}行驶至${blank(loc.km ? `K${loc.km}+${loc.m}` : "", "桩号")}处，造成路产损坏。</p>
+    <p><b>答：</b>${blank(cnDate(f.afsj), "案发时间")}，我驾驶${blank(f.vehicleShipId, "车牌号")}行驶至${blank(loc.km ? `K${loc.km}+${loc.m}` : "", "桩号")}处，造成路产损坏。</p>
     <div class="sheet-foot">
       <p>被询问人签名：<span class="await">当事人手签</span></p>
       <p>记录人签名：${hand(v.recorderSeal)}</p>
@@ -512,11 +526,15 @@ function sheetInquiry(state, v) {
 }
 
 function sheetList(state, v) {
-  const list = state.form.roadDamageList;
+  const f = state.form;
+  const tl = v.timeline;
+  const handleRef = (!tl?.error && tl?.handleTime) || f.handleTime || f.acceptTime;
+  const list = f.roadDamageList;
   const rows = list.length ? list : [null, null, null, null];
   return `
     <h3 class="sheet-title">公路路产损坏赔（补）偿清单</h3>
-    <p>当事人：${blank(state.form.party, "姓名")}　车牌：${blank(state.form.vehicleShipId, "车牌号")}</p>
+    <p>当事人：${blank(f.party, "姓名")}　车牌：${blank(f.vehicleShipId, "车牌号")}</p>
+    <p>案发时间：${blank(cnDate(f.afsj), "案发时间")}</p>
     <table>
       <thead><tr><th>项目</th><th>单价</th><th>数量</th><th>金额</th></tr></thead>
       <tbody>
@@ -529,7 +547,7 @@ function sheetList(state, v) {
     <p>大写：${blank(v.total ? v.upper : "", "金额大写")}</p>
     <div class="sheet-sign">
       <p>当事人（代理人）：<span class="await">当事人手签</span></p>
-      <p>韵家口大队</p>
+      <p>韵家口大队 · ${esc(cnDateOnly(handleRef))}</p>
       <span class="sheet-seal">${seal(100)}</span>
     </div>`;
 }
@@ -564,6 +582,7 @@ function marks(m, v) {
 
 function sheetsGrid(state, v) {
   const docs = state.result?.completedDocs;
+  const anyExplicitFail = Object.values(state.docStates || {}).includes("failed");
   return `
     <ol class="sheets" data-key="sheets">
       ${MANIFEST.map((m, i) => {
@@ -571,7 +590,7 @@ function sheetsGrid(state, v) {
         const docState = state.runKind === "prepare" ? state.docStates[i] : "";
         const done = Boolean(doc) || docState === "done";
         const active = !done && state.running && docState === "active";
-        const failed = !done && state.runError && docState === "active";
+        const failed = !done && state.runError && (docState === "failed" || (!anyExplicitFail && docState === "active"));
         const party = doc ? doc.partyHandSignRequired : m.party;
         const seals = doc
           ? (doc.placements?.length ? doc.placements.map((p) => `${p.role}：${p.sealName.replace("青海省交通运输综合行政执法西宁高速支队韵家口大队", "大队")}`).join("；") : "不盖执法章")

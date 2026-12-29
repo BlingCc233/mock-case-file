@@ -1,7 +1,125 @@
-export function nowFormatted(offsetMinutes = 0) {
-  const d = new Date(Date.now() + offsetMinutes * 60_000);
+export function formatDateObj(d) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function nowFormatted(offsetMinutes = 0) {
+  return formatDateObj(new Date(Date.now() + offsetMinutes * 60_000));
+}
+
+export function parseDateTime(dtStr, { requireTime = false } = {}) {
+  const m = String(dtStr || "").trim().match(
+    /^(\d{4})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})(?:日)?(?:[\sT]+(\d{1,2})\s*[:时点]\s*(\d{1,2})(?:分)?)?\s*$/
+  );
+  if (!m) return null;
+  if (requireTime && m[4] === undefined) return null;
+  const Y = Number(m[1]);
+  const M = Number(m[2]);
+  const D = Number(m[3]);
+  const H = m[4] !== undefined ? Number(m[4]) : 9;
+  const I = m[5] !== undefined ? Number(m[5]) : 0;
+  if (M < 1 || M > 12 || D < 1 || D > 31 || H < 0 || H > 23 || I < 0 || I > 59) return null;
+  const dt = new Date(Y, M - 1, D, H, I, 0, 0);
+  if (dt.getFullYear() !== Y || dt.getMonth() !== M - 1 || dt.getDate() !== D) return null;
+  return dt;
+}
+
+export function addMinutesFormatted(dtStr, deltaMinutes) {
+  const base = parseDateTime(dtStr) || new Date();
+  return formatDateObj(new Date(base.getTime() + Math.round(Number(deltaMinutes || 0) * 60_000)));
+}
+
+export function cnDate(text) {
+  const dt = parseDateTime(text, { requireTime: true });
+  if (dt) {
+    const p = (n) => String(n).padStart(2, "0");
+    return `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日${dt.getHours()}时${p(dt.getMinutes())}分`;
+  }
+  return cnDateOnly(text);
+}
+
+export function cnDateOnly(text) {
+  const dt = parseDateTime(text);
+  if (!dt) return "";
+  return `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日`;
+}
+
+const cnDatePadded = (dt) => {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}年${p(dt.getMonth() + 1)}月${p(dt.getDate())}日`;
+};
+
+/** Mirror of electron/compensation-templates.cjs inferCaseTimeline for live UI validation & preview. */
+export function previewTimeline(form = {}) {
+  const rawAfsj = String(form.afsj || "").trim();
+  const rawAccept = String(form.acceptTime || "").trim();
+  const rawHandle = String(form.handleTime || "").trim();
+
+  if (!rawAfsj || !rawAccept || !rawHandle) {
+    const missing = ["afsj", "acceptTime", "handleTime"].filter((k) => !String(form[k] || "").trim());
+    return { error: "", incomplete: true, badFields: missing };
+  }
+
+  const afDt = parseDateTime(rawAfsj, { requireTime: true });
+  const acDt = parseDateTime(rawAccept, { requireTime: true });
+  const hdDt = parseDateTime(rawHandle, { requireTime: true });
+  if (!afDt || !acDt || !hdDt) {
+    const bad = [];
+    if (!afDt) bad.push("afsj");
+    if (!acDt) bad.push("acceptTime");
+    if (!hdDt) bad.push("handleTime");
+    return { error: "时间格式请填 YYYY-MM-DD HH:mm（如 2026-12-29 14:30）。", badFields: bad };
+  }
+
+  if (acDt.getTime() < afDt.getTime()) {
+    return { error: "受案时间（我们到现场）不能早于案发时间（当事人出事）。", badFields: ["afsj", "acceptTime"] };
+  }
+  if (hdDt.getTime() < acDt.getTime()) {
+    return { error: "办案时间（当事人来大队办案）不能早于受案时间（我们到现场）。", badFields: ["acceptTime", "handleTime"] };
+  }
+
+  const afsj = formatDateObj(afDt);
+  const acceptTime = formatDateObj(acDt);
+  const handleTime = formatDateObj(hdDt);
+  const sceneGap = Math.max(0, Math.round((hdDt.getTime() - acDt.getTime()) / 60_000));
+
+  let inquestStart;
+  let inquestEnd;
+  let photoTime;
+  if (sceneGap >= 15) {
+    inquestStart = addMinutesFormatted(acceptTime, 5);
+    photoTime = addMinutesFormatted(acceptTime, 10);
+    inquestEnd = addMinutesFormatted(acceptTime, 15);
+  } else if (sceneGap > 0) {
+    const sStart = Math.floor(sceneGap * 0.2);
+    const sEnd = sceneGap;
+    const sPhoto = Math.floor((sStart + sEnd) / 2);
+    inquestStart = addMinutesFormatted(acceptTime, sStart);
+    photoTime = addMinutesFormatted(acceptTime, sPhoto);
+    inquestEnd = addMinutesFormatted(acceptTime, sEnd);
+  } else {
+    inquestStart = acceptTime;
+    photoTime = acceptTime;
+    inquestEnd = acceptTime;
+  }
+
+  const inquiryStart = handleTime;
+  const inquiryEnd = addMinutesFormatted(inquiryStart, 10);
+
+  return {
+    error: "",
+    badFields: [],
+    afsj,
+    acceptTime,
+    handleTime,
+    inquestStart,
+    inquestEnd,
+    photoTime,
+    acceptDateCn: cnDatePadded(acDt),
+    inquiryStart,
+    inquiryEnd,
+    handleDateCn: cnDatePadded(hdDt)
+  };
 }
 
 export function toChineseCurrency(amount) {
