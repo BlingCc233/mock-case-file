@@ -579,10 +579,7 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
       signingOrigin: origin,
       vault,
       rootDir: path.resolve(__dirname, ".."),
-      recognize: async () => {
-        await new Promise((r) => setTimeout(r, 25));
-        return { width: 1190, height: 1684, lines: [] };
-      }
+      recognize: async () => ({ width: 1190, height: 1684, lines: [] })
     });
     const journal = createCaseJournal({ userDataDir: tmpDir });
     const runner = createCompensationRunner({ apiClient, signingClient, journal });
@@ -651,7 +648,7 @@ test("Electron 22 compatible http client, session guard, journal crash-resume & 
     assert.equal(state.filingCalls, 1, "must NOT file a duplicate case on resume");
     assert.equal(state.uploadCalls, 3, "must NOT re-upload already journaled evidence");
     assert.equal(phaseA.completedDocs.length, 12);
-    assert.ok(state.peakSignConcurrency >= 3, `expected concurrent H5 signing sessions >= 3, got ${state.peakSignConcurrency}`);
+    assert.equal(state.peakSignConcurrency, 1, "documents must be signed strictly one-by-one");
     // Verify the two 送达回证 have distinct signed storageIds!
     assert.notEqual(phaseA.completedDocs[9].storageId, phaseA.completedDocs[10].storageId);
     assert.match(phaseA.completedDocs[9].storageId, /-signed$/);

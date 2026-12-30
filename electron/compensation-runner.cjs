@@ -11,67 +11,12 @@ const {
   buildAllCompensationPayloads
 } = require("./compensation-templates.cjs");
 
-const DEFAULT_SIGN_CONCURRENCY = 4;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function runnerError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
-}
-
-/**
- * Run async task factories with bounded concurrency.
- * If any task throws, no further queued tasks start, all already-in-flight tasks settle cleanly
- * (so completed sibling docs persist to case-journal without dangling promises), and the first error is rethrown.
- */
-async function runConcurrentPool(taskFns, concurrency = DEFAULT_SIGN_CONCURRENCY) {
-  const list = Array.isArray(taskFns) ? taskFns : [];
-  if (!list.length) return [];
-  const limit = Math.max(1, Math.min(Number(concurrency) || DEFAULT_SIGN_CONCURRENCY, list.length));
-  const results = new Array(list.length);
-  let cursor = 0;
-  let firstError = null;
-
-  const worker = async () => {
-    while (!firstError) {
-      const idx = cursor;
-      if (idx >= list.length) break;
-      cursor += 1;
-      try {
-        results[idx] = await list[idx]();
-      } catch (err) {
-        if (!firstError) firstError = err;
-      }
-    }
-  };
-
-  await Promise.allSettled(Array.from({ length: limit }, () => worker()));
-  if (firstError) throw firstError;
-  return results;
-}
-
-async function mapConcurrent(items, concurrency, mapper) {
-  const arr = Array.isArray(items) ? items : [];
-  return runConcurrentPool(arr.map((item, idx) => () => mapper(item, idx)), concurrency);
-}
-
-function createKeyedMutex() {
-  const tails = new Map();
-  return async function withKeyLock(key, fn) {
-    const prev = tails.get(key) || Promise.resolve();
-    let release;
-    const gate = new Promise((resolve) => { release = resolve; });
-    const chain = prev.then(() => gate);
-    tails.set(key, chain);
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (tails.get(key) === chain) tails.delete(key);
-    }
-  };
 }
 
 function createInMemoryJournal() {
@@ -106,19 +51,13 @@ function assertOrgan(mode, userInfo, who) {
   return expected;
 }
 
-function createCompensationRunner({
-  apiClient,
-  signingClient,
-  journal = createInMemoryJournal(),
-  concurrency = DEFAULT_SIGN_CONCURRENCY
-}) {
-  const docConcurrency = Math.max(1, Number(concurrency) || DEFAULT_SIGN_CONCURRENCY);
+function createCompensationRunner({ apiClient, signingClient, journal = createInMemoryJournal() }) {
   const onlyBusinessError = (error) => {
     if (typeof error.code !== "number") throw error;
     return null;
   };
 
-  async function resolveUploadItem(token, record, item, defaultName, inFlight = null) {
+  async function resolveUploadItem(token, record, item, defaultName) {
     if (!item) return "";
     if (item.storageId) return item.storageId;
     let buffer = item.buffer;
@@ -132,28 +71,14 @@ function createCompensationRunner({
     if (!buffer) return "";
     const digest = sha256(buffer);
     if (record.entry.uploads[digest]) return record.entry.uploads[digest];
-    if (inFlight && inFlight.has(digest)) return inFlight.get(digest);
-
-    const doUpload = (async () => {
-      const fileName = item.fileName || (item.filePath ? path.basename(item.filePath) : defaultName);
-      const ext = path.extname(fileName).toLowerCase();
-      const mimeType = item.mimeType || (ext === ".png" ? "image/png" : "image/jpeg");
-      const uploaded = await apiClient.uploadCaseFile(token, { buffer, fileName, mimeType, caseId: record.entry.caseId });
-      if (!uploaded?.storageId) throw new Error(`证据上传后未返回文件编号：${fileName}`);
-      record.entry.uploads[digest] = uploaded.storageId;
-      record.save();
-      return uploaded.storageId;
-    })();
-
-    if (inFlight) {
-      inFlight.set(digest, doUpload);
-      try {
-        return await doUpload;
-      } finally {
-        inFlight.delete(digest);
-      }
-    }
-    return doUpload;
+    const fileName = item.fileName || (item.filePath ? path.basename(item.filePath) : defaultName);
+    const ext = path.extname(fileName).toLowerCase();
+    const mimeType = item.mimeType || (ext === ".png" ? "image/png" : "image/jpeg");
+    const uploaded = await apiClient.uploadCaseFile(token, { buffer, fileName, mimeType, caseId: record.entry.caseId });
+    if (!uploaded?.storageId) throw new Error(`证据上传后未返回文件编号：${fileName}`);
+    record.entry.uploads[digest] = uploaded.storageId;
+    record.save();
+    return uploaded.storageId;
   }
 
   async function saveStageForm(token, caseId, linkTypeId, formObj) {
@@ -198,9 +123,8 @@ function createCompensationRunner({
     return filtered[0];
   }
 
-  async function waitForDocPdf(token, caseId, docId, { docDataId = "", excludeStorageIds = null, previousStorageId = "", retries = 24 } = {}) {
+  async function waitForDocPdf(token, caseId, docId, { docDataId = "", excludeStorageIds = null, previousStorageId = "", retries = 20 } = {}) {
     let lastPicked = null;
-    const delays = [120, 180, 250, 320];
     for (let attempt = 0; attempt < retries; attempt += 1) {
       const files = await apiClient.findDocPdfFiles(token, caseId, docId);
       const picked = pickPdfRecord(files, docDataId, excludeStorageIds);
@@ -214,7 +138,7 @@ function createCompensationRunner({
           return lastPicked;
         }
       }
-      await sleep(delays[attempt] || 400);
+      await sleep(400);
     }
     if (lastPicked) return lastPicked;
     throw new Error(`文书 PDF 尚未生成 (docId=${docId})`);
@@ -559,137 +483,111 @@ function createCompensationRunner({
       const caseId = record.entry.caseId;
       emit("自动立案并提交基本信息与路损明细", `立案成功：${caseNumber} (caseId=${caseId})`);
 
-      // Step 2: Upload evidence concurrently (preserving exact order)
+      // Step 2: Upload evidence
       currentStep = 2;
-      emit("批量上传驾驶证/行驶证、现场照片与勘验示意图", "正在并发上传证件照片（合并归入《行驶证》附件）、现场照片与勘验示意图...");
+      emit("批量上传驾驶证/行驶证、现场照片与勘验示意图", "正在上传证件照片（合并归入《行驶证》附件）、现场照片与勘验示意图...");
       const ev = input.evidence || {};
-      const inFlightUploads = new Map();
-      const uploadTasks = [
-        ...(ev.driverLicensePhotos || []).map((item, i) => ({ group: "license", item, name: `驾驶证-${i + 1}.jpg` })),
-        ...(ev.vehicleLicensePhotos || []).map((item, i) => ({ group: "license", item, name: `行驶证-${i + 1}.jpg` })),
-        ...(ev.scenePhotos || []).map((item, i) => ({ group: "scene", item, name: `现场照片-${i + 1}.jpg` })),
-        ...(ev.sketchPhoto ? [{ group: "sketch", item: ev.sketchPhoto, name: "现场勘验示意图.jpg" }] : [])
-      ];
-      const uploadedItems = await mapConcurrent(uploadTasks, docConcurrency, async (t) => ({
-        group: t.group,
-        note: t.item?.note || "",
-        sid: await resolveUploadItem(mainToken, record, t.item, t.name, inFlightUploads)
-      }));
-      const combinedLicenseSids = uploadedItems.filter((x) => x.group === "license" && x.sid).map((x) => x.sid);
-      const uploadedScenePhotos = uploadedItems.filter((x) => x.group === "scene" && x.sid).map((x) => ({ storageId: x.sid, note: x.note }));
-      const sketchStorageId = uploadedItems.find((x) => x.group === "sketch" && x.sid)?.sid || "";
+      const combinedLicenseSids = [];
+      for (const [tag, list] of [
+        ["驾驶证", ev.driverLicensePhotos || []],
+        ["行驶证", ev.vehicleLicensePhotos || []]
+      ]) {
+        for (let i = 0; i < list.length; i += 1) {
+          const sid = await resolveUploadItem(mainToken, record, list[i], `${tag}-${i + 1}.jpg`);
+          if (sid) combinedLicenseSids.push(sid);
+        }
+      }
+      const uploadedScenePhotos = [];
+      for (let i = 0; i < (ev.scenePhotos || []).length; i += 1) {
+        const item = ev.scenePhotos[i];
+        const sid = await resolveUploadItem(mainToken, record, item, `现场照片-${i + 1}.jpg`);
+        if (sid) uploadedScenePhotos.push({ storageId: sid, note: item.note || "" });
+      }
+      const sketchStorageId = ev.sketchPhoto
+        ? await resolveUploadItem(mainToken, record, ev.sketchPhoto, "现场勘验示意图.jpg")
+        : "";
       emit("批量上传驾驶证/行驶证、现场照片与勘验示意图", `证据上传完毕：《行驶证》合并照片 ${combinedLicenseSids.length} 张，现场照片 ${uploadedScenePhotos.length} 张，示意图 ${sketchStorageId ? 1 : 0} 张`);
 
       const templates = buildAllCompensationPayloads({ input, caseNumber, brigade });
       const { links, docs } = COMPENSATION_FLOW;
-      const completedDocs = new Array(12);
-      // Per-docId lock guarantees multi-instance documents sharing a docId (such as the two 送达回证)
-      // never race on findByCaseIdAndDocId / sibling storageId exclusion, while distinct docIds run in full parallel.
-      const withDocLock = createKeyedMutex();
-      let finishedDocCount = 0;
+      const completedDocs = [];
 
-      const makeStandardDocTask = (index, partyMeta, docOptions) => () =>
-        withDocLock(docOptions.docId, async () => {
-          const label = docOptions.note || docOptions.docKey;
-          emit(`制作并电签《${label}》`, "", { docIndex: index, docState: "active" });
-          try {
-            const res = await createSignAndFinalizeDoc({
-              token: mainToken,
-              record,
-              signContext,
-              onLog: (msg) => emit(`《${label}》电签`, msg, { docIndex: index, docState: "active" }),
-              ...docOptions
-            });
-            completedDocs[index] = { ...res, ...partyMeta };
-            finishedDocCount += 1;
-            currentStep = Math.min(TOTAL_STEPS, 2 + finishedDocCount);
-            emit(`《${label}》已完成`, "", { docIndex: index, docState: "done" });
-          } catch (err) {
-            emit(`《${label}》中断`, err.message, { docIndex: index, docState: "failed" });
-            throw err;
-          }
+      const runDocStep = async (stepNo, index, partyMeta, docOptions) => {
+        currentStep = stepNo;
+        const label = docOptions.note || docOptions.docKey;
+        emit(`制作并电签《${label}》`, "", { docIndex: index, docState: "active" });
+        const res = await createSignAndFinalizeDoc({
+          token: mainToken,
+          record,
+          signContext,
+          onLog: (msg) => emit(`《${label}》电签`, msg, { docIndex: index, docState: "active" }),
+          ...docOptions
         });
+        completedDocs[index] = { ...res, ...partyMeta };
+        emit(`《${label}》已完成`, "", { docIndex: index, docState: "done" });
+      };
 
-      // Stage 1: 调查类文书（5 份不同 docId 文书并发制卷与电签）
+      // Stage 1: 调查类文书
       await apiClient.unlockStage(mainToken, caseId, links.INVESTIGATION);
       await saveStageForm(mainToken, caseId, links.INVESTIGATION, templates.stageForms.INVESTIGATION);
 
-      await runConcurrentPool([
-        makeStandardDocTask(0, { partyHandSignRequired: true, partySignRole: "被询问人签名（每页底部手签+手印）" }, {
-          linkTypeId: links.INVESTIGATION, docId: docs.INQUIRY, docKey: "询问笔录", note: "询问笔录（当事人)(第1次)", docDataObj: templates.docs.inquiryDoc
-        }),
-        makeStandardDocTask(1, { partyHandSignRequired: true, partySignRole: "当事人栏手签+手印" }, {
-          linkTypeId: links.INVESTIGATION, docId: docs.INQUEST, docKey: "公路赔（补）偿案件勘验检查笔录", docDataObj: templates.docs.inquestDoc
-        }),
-        makeStandardDocTask(2, { partyHandSignRequired: true, partySignRole: "当事人或代理人签名+手印" }, {
-          linkTypeId: links.INVESTIGATION, docId: docs.ATTACHMENT, docKey: "行驶证", note: "行驶证", docDataObj: templates.docs.makeAttachmentDoc("行驶证", combinedLicenseSids)
-        }),
-        makeStandardDocTask(3, { partyHandSignRequired: true, partySignRole: "当事人或代理人签字+手印" }, {
-          linkTypeId: links.INVESTIGATION, docId: docs.SCENE_PHOTO, docKey: "现场照片", docDataObj: templates.docs.makeScenePhotoDoc(uploadedScenePhotos)
-        }),
-        makeStandardDocTask(4, { partyHandSignRequired: true, partySignRole: "当事人或其代理人签名+手印" }, {
-          linkTypeId: links.INVESTIGATION, docId: docs.SKETCH, docKey: "现场勘验示意图", docDataObj: templates.docs.makeSketchDoc(sketchStorageId, ev.sketchDesc || "")
-        })
-      ], docConcurrency);
+      await runDocStep(3, 0, { partyHandSignRequired: true, partySignRole: "被询问人签名（每页底部手签+手印）" }, {
+        linkTypeId: links.INVESTIGATION, docId: docs.INQUIRY, docKey: "询问笔录", note: "询问笔录（当事人)(第1次)", docDataObj: templates.docs.inquiryDoc
+      });
+      await runDocStep(4, 1, { partyHandSignRequired: true, partySignRole: "当事人栏手签+手印" }, {
+        linkTypeId: links.INVESTIGATION, docId: docs.INQUEST, docKey: "公路赔（补）偿案件勘验检查笔录", docDataObj: templates.docs.inquestDoc
+      });
+      await runDocStep(5, 2, { partyHandSignRequired: true, partySignRole: "当事人或代理人签名+手印" }, {
+        linkTypeId: links.INVESTIGATION, docId: docs.ATTACHMENT, docKey: "行驶证", note: "行驶证", docDataObj: templates.docs.makeAttachmentDoc("行驶证", combinedLicenseSids)
+      });
+      await runDocStep(6, 3, { partyHandSignRequired: true, partySignRole: "当事人或代理人签字+手印" }, {
+        linkTypeId: links.INVESTIGATION, docId: docs.SCENE_PHOTO, docKey: "现场照片", docDataObj: templates.docs.makeScenePhotoDoc(uploadedScenePhotos)
+      });
+      await runDocStep(7, 4, { partyHandSignRequired: true, partySignRole: "当事人或其代理人签名+手印" }, {
+        linkTypeId: links.INVESTIGATION, docId: docs.SKETCH, docKey: "现场勘验示意图", docDataObj: templates.docs.makeSketchDoc(sketchStorageId, ev.sketchDesc || "")
+      });
       await jumpStage(mainToken, record, links.INVESTIGATION);
 
-      // Stage 2: 赔补偿通知 + 案件调查报告审批（6 份文书并发制卷电签；两份同 docId《送达回证》自动按锁保序防串号）
+      // Stage 2: 赔补偿通知 + 案件调查报告审批
       await apiClient.unlockStage(mainToken, caseId, links.NOTICE);
       await saveStageForm(mainToken, caseId, links.NOTICE, templates.stageForms.NOTICE);
 
-      const makeReportTask = () => () =>
-        withDocLock(docs.REPORT, async () => {
-          emit("制作《案件调查报告》并执行大队长审批与行政章电签", "", { docIndex: 5, docState: "active" });
-          try {
-            const reportRes = await approveAndSignReport({
-              record, links, docs, reportDoc: templates.docs.investigationReportDoc,
-              approveDateCn: templates.timeline.handleDateCn,
-              input, brigade,
-              mainToken, leaderToken, leaderUserInfo, signContext,
-              onLog: (msg) => emit("《案件调查报告》审批与电签", msg, { docIndex: 5, docState: "active" })
-            });
-            completedDocs[5] = { ...reportRes, partyHandSignRequired: false };
-            finishedDocCount += 1;
-            currentStep = Math.min(TOTAL_STEPS, 2 + finishedDocCount);
-            emit("《案件调查报告》已完成", "", { docIndex: 5, docState: "done" });
-          } catch (err) {
-            emit("《案件调查报告》中断", err.message, { docIndex: 5, docState: "failed" });
-            throw err;
-          }
-        });
+      currentStep = 8;
+      emit("制作《案件调查报告》并执行大队长审批与行政章电签", "", { docIndex: 5, docState: "active" });
+      const reportRes = await approveAndSignReport({
+        record, links, docs, reportDoc: templates.docs.investigationReportDoc,
+        approveDateCn: templates.timeline.handleDateCn,
+        input, brigade,
+        mainToken, leaderToken, leaderUserInfo, signContext,
+        onLog: (msg) => emit("《案件调查报告》审批与电签", msg, { docIndex: 5, docState: "active" })
+      });
+      completedDocs[5] = { ...reportRes, partyHandSignRequired: false };
+      emit("《案件调查报告》已完成", "", { docIndex: 5, docState: "done" });
 
-      const makeDeliveryPairTask = () => async () => {
-        // Chain the two 送达回证 inside a single pool worker slot so they never tie up two worker slots waiting on the same docId lock
-        await makeStandardDocTask(9, { partyHandSignRequired: true, partySignRole: "收件人签章栏手签+手印" }, {
-          linkTypeId: links.NOTICE, docId: docs.DELIVERY, docKey: "送达回证", note: "送达回证（公路赔（补）偿通知书）", allowMulti: true, docDataObj: templates.docs.makeDeliveryDoc("公路赔（补）偿通知书")
-        })();
-        await makeStandardDocTask(10, { partyHandSignRequired: true, partySignRole: "收件人签章栏手签+手印" }, {
-          linkTypeId: links.NOTICE, docId: docs.DELIVERY, docKey: "送达回证", note: "送达回证（公路路产损坏赔（补）偿清单）", allowMulti: true, docDataObj: templates.docs.makeDeliveryDoc("公路路产损坏赔（补）偿清单")
-        })();
-      };
-
-      await runConcurrentPool([
-        makeReportTask(),
-        makeStandardDocTask(6, { partyHandSignRequired: false }, {
-          linkTypeId: links.NOTICE, docId: docs.NOTICE, docKey: "公路赔（补）偿通知书", docDataObj: templates.docs.noticeDoc
-        }),
-        makeStandardDocTask(7, { partyHandSignRequired: false }, {
-          linkTypeId: links.NOTICE, docId: docs.NOTICE_STUB, docKey: "公路赔（补）偿通知书（存根）", docDataObj: templates.docs.noticeStubDoc
-        }),
-        makeStandardDocTask(8, { partyHandSignRequired: true, partySignRole: "当事人（当事人代理人）手签+手印" }, {
-          linkTypeId: links.NOTICE, docId: docs.DAMAGE_LIST, docKey: "公路路产损坏赔（补）偿清单（新DT）", docDataObj: templates.docs.damageListDoc
-        }),
-        makeDeliveryPairTask()
-      ], docConcurrency);
+      await runDocStep(9, 6, { partyHandSignRequired: false }, {
+        linkTypeId: links.NOTICE, docId: docs.NOTICE, docKey: "公路赔（补）偿通知书", docDataObj: templates.docs.noticeDoc
+      });
+      await runDocStep(10, 7, { partyHandSignRequired: false }, {
+        linkTypeId: links.NOTICE, docId: docs.NOTICE_STUB, docKey: "公路赔（补）偿通知书（存根）", docDataObj: templates.docs.noticeStubDoc
+      });
+      await runDocStep(11, 8, { partyHandSignRequired: true, partySignRole: "当事人（当事人代理人）手签+手印" }, {
+        linkTypeId: links.NOTICE, docId: docs.DAMAGE_LIST, docKey: "公路路产损坏赔（补）偿清单（新DT）", docDataObj: templates.docs.damageListDoc
+      });
+      await runDocStep(12, 9, { partyHandSignRequired: true, partySignRole: "收件人签章栏手签+手印" }, {
+        linkTypeId: links.NOTICE, docId: docs.DELIVERY, docKey: "送达回证", note: "送达回证（公路赔（补）偿通知书）", allowMulti: true, docDataObj: templates.docs.makeDeliveryDoc("公路赔（补）偿通知书")
+      });
+      await runDocStep(12, 10, { partyHandSignRequired: true, partySignRole: "收件人签章栏手签+手印" }, {
+        linkTypeId: links.NOTICE, docId: docs.DELIVERY, docKey: "送达回证", note: "送达回证（公路路产损坏赔（补）偿清单）", allowMulti: true, docDataObj: templates.docs.makeDeliveryDoc("公路路产损坏赔（补）偿清单")
+      });
       await jumpStage(mainToken, record, links.NOTICE);
 
       // Stage 3: 陈述申辩【赔补偿】（留给当事人手签，不盖执法章）
       await apiClient.unlockStage(mainToken, caseId, links.PARTY_RIGHTS);
       await saveStageForm(mainToken, caseId, links.PARTY_RIGHTS, templates.stageForms.PARTY_RIGHTS);
-      await makeStandardDocTask(11, { partyHandSignRequired: true, partySignRole: "承诺人处手签+手印" }, {
+      await runDocStep(13, 11, { partyHandSignRequired: true, partySignRole: "承诺人处手签+手印" }, {
         linkTypeId: links.PARTY_RIGHTS, docId: docs.WAIVER, docKey: "放弃陈述、申辩、听证权利承诺书-公路赔补偿",
         docDataObj: templates.docs.waiverDoc, status: 2, signContext: null
-      })();
+      });
 
       currentStep = TOTAL_STEPS;
       const partyChecklist = completedDocs.filter((d) => d && d.partyHandSignRequired);
@@ -847,4 +745,4 @@ function createCompensationRunner({
   };
 }
 
-module.exports = { createCompensationRunner, runConcurrentPool, DEFAULT_SIGN_CONCURRENCY };
+module.exports = { createCompensationRunner };

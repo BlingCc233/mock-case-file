@@ -2,9 +2,7 @@
 
 const { existsSync } = require("node:fs");
 const { readFile } = require("node:fs/promises");
-const os = require("node:os");
 const path = require("node:path");
-const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
 const jpeg = require("jpeg-js");
 const { PNG } = require("pngjs");
 const yaml = require("js-yaml");
@@ -16,29 +14,7 @@ const DET_MAX_SIDE = 1280;
 const REC_H = 48;
 const REC_W = 480;
 
-/**
- * Per-document vertical ROI bands [minYRatio, maxYRatio] (wider than every findAnchor window
- * in resolveDocumentPlacements) so DBNet detection & CRNN recognition skip irrelevant body text,
- * dense sketch grids, and embedded photo interiors.
- */
-const DOC_OCR_ROI = Object.freeze({
-  "询问笔录": { minYRatio: 0.68, maxYRatio: 0.99 },
-  "公路赔（补）偿案件勘验检查笔录": { minYRatio: 0.54, maxYRatio: 0.90 },
-  "证据材料附件": { minYRatio: 0.21, maxYRatio: 0.98 },
-  "行驶证": { minYRatio: 0.21, maxYRatio: 0.98 },
-  "现场照片": { minYRatio: 0.73, maxYRatio: 0.98 },
-  "现场勘验示意图": { minYRatio: 0.52, maxYRatio: 0.88 },
-  "案件调查报告": { minYRatio: 0.47, maxYRatio: 0.79 },
-  "公路赔（补）偿通知书": { minYRatio: 0.54, maxYRatio: 0.88 },
-  "公路赔（补）偿通知书（存根）": { minYRatio: 0.47, maxYRatio: 0.78 },
-  "公路路产损坏赔（补）偿清单（新DT）": { minYRatio: 0.43, maxYRatio: 0.82 },
-  "送达回证": { minYRatio: 0.29, maxYRatio: 0.68 },
-  "公路赔（补）偿案件结案报告": { minYRatio: 0.52, maxYRatio: 0.85 },
-  "赔补偿备考表": { minYRatio: 0.33, maxYRatio: 0.75 }
-});
-
 let runtimePromise = null;
-let localRunChain = Promise.resolve();
 
 function decodeImageBuffer(buffer, mimeType = "image/jpeg") {
   const isPng = mimeType === "image/png" || (buffer[0] === 0x89 && buffer[1] === 0x50);
@@ -63,8 +39,8 @@ function bilinearPixel(image, x, y, ch) {
   return topVal * (1 - yw) + botVal * yw;
 }
 
-function buildDetTensor(ort, image, refMaxSide = Math.max(image.width, image.height)) {
-  const scale = Math.min(1, DET_MAX_SIDE / Math.max(32, refMaxSide));
+function buildDetTensor(ort, image) {
+  const scale = Math.min(1, DET_MAX_SIDE / Math.max(image.width, image.height));
   const width = Math.max(32, Math.round((image.width * scale) / 32) * 32);
   const height = Math.max(32, Math.round((image.height * scale) / 32) * 32);
   const data = new Float32Array(3 * width * height);
@@ -178,31 +154,20 @@ function decodeCtc(output, dictionary) {
 
 async function loadOcrRuntime(rootDir) {
   // Electron 22's ESM loader cannot load onnxruntime-web's .mjs/.wasm files from inside app.asar.
-  // Check process.resourcesPath, workerData.resourcesPath, and the parent dir of app.asar (__dirname/../..)
-  // so both main thread and worker_threads in packaged builds always resolve app.asar.unpacked on disk.
-  const resourceRoots = [
-    process.resourcesPath,
-    workerData && workerData.resourcesPath,
-    /app\.asar([\\/]|$)/i.test(__dirname) ? path.resolve(__dirname, "..", "..") : ""
-  ].filter(Boolean);
-
-  let ort = null;
-  for (const resRoot of resourceRoots) {
-    const unpackedOrt = path.join(resRoot, "app.asar.unpacked", "node_modules", "onnxruntime-web");
-    if (existsSync(unpackedOrt)) {
-      ort = require(unpackedOrt);
-      break;
-    }
-  }
-  if (!ort) {
+  // In a packaged app, load onnxruntime-web from app.asar.unpacked so its relative dynamic imports
+  // resolve to real files on disk; in dev just require the normal package.
+  let ort;
+  const unpackedOrt = path.join(process.resourcesPath || "", "app.asar.unpacked", "node_modules", "onnxruntime-web");
+  if (process.resourcesPath && existsSync(unpackedOrt)) {
+    ort = require(unpackedOrt);
+  } else {
     ort = require("onnxruntime-web");
   }
-
   const candidates = [
-    rootDir ? path.join(rootDir, "resources", "ppocrv6") : "",
-    ...resourceRoots.map((r) => path.join(r, "resources", "ppocrv6")),
+    path.join(rootDir, "resources", "ppocrv6"),
+    path.join(process.resourcesPath || "", "resources", "ppocrv6"),
     path.join(__dirname, "..", "resources", "ppocrv6")
-  ].filter(Boolean);
+  ];
   let modelBase = candidates[0];
   for (const cand of candidates) {
     try {
@@ -240,192 +205,32 @@ async function getOcrRuntime(rootDir = path.resolve(__dirname, "..")) {
   return runtimePromise;
 }
 
-function resolveOcrBand({ docKey = "", minYRatio, maxYRatio } = {}) {
-  const preset = docKey ? DOC_OCR_ROI[docKey] : null;
-  const minR = minYRatio !== undefined ? Number(minYRatio) : (preset ? preset.minYRatio : 0.22);
-  const maxR = maxYRatio !== undefined ? Number(maxYRatio) : (preset ? preset.maxYRatio : 1);
-  return {
-    minYRatio: Math.max(0, Math.min(0.95, Number.isFinite(minR) ? minR : 0.22)),
-    maxYRatio: Math.max(0.05, Math.min(1, Number.isFinite(maxR) ? maxR : 1))
-  };
-}
-
-async function recognizeDocumentPageLocal(buffer, mimeType = "image/jpeg", options = {}) {
-  const { minYRatio, maxYRatio } = resolveOcrBand(options);
-  const rootDir = options.rootDir;
-  const runTask = async () => {
-    const runtime = await getOcrRuntime(rootDir);
-    const image = decodeImageBuffer(buffer, mimeType);
-    const prep = buildDetTensor(runtime.ort, image);
-    const detOut = await runtime.det.run({ x: prep.tensor });
-    const prob = detOut[runtime.det.outputNames[0]];
-    const boxes = extractConnectedBoxes(prob.data, prob.dims[3], prob.dims[2]);
-    const lines = [];
-    const minAbsY = image.height * minYRatio;
-    const maxAbsY = image.height * maxYRatio;
-    for (const box of boxes.slice(0, 180)) {
-      const y1 = Math.max(0, Math.floor((box.y1 * image.height) / prep.height));
-      const y2 = Math.min(image.height, Math.ceil(((box.y2 + 1) * image.height) / prep.height));
-      if (y1 < minAbsY || y1 > maxAbsY) continue;
-      const x1 = Math.max(0, Math.floor((box.x1 * image.width) / prep.width));
-      const x2 = Math.min(image.width, Math.ceil(((box.x2 + 1) * image.width) / prep.width));
-      const recOut = await runtime.rec.run({ x: buildRecTensor(runtime.ort, image, x1, y1, x2, y2) });
-      const decoded = decodeCtc(recOut[runtime.rec.outputNames[0]], runtime.dictionary);
-      if (!decoded.text || decoded.score < 0.25) continue;
-      const pt = [
-        Number(((x1 * PDF_PT_WIDTH) / image.width).toFixed(2)),
-        Number(((y1 * PDF_PT_HEIGHT) / image.height).toFixed(2)),
-        Number(((x2 * PDF_PT_WIDTH) / image.width).toFixed(2)),
-        Number(((y2 * PDF_PT_HEIGHT) / image.height).toFixed(2))
-      ];
-      lines.push({ text: decoded.text, score: Number(decoded.score.toFixed(3)), x1, y1, x2, y2, pt });
-    }
-    return { width: image.width, height: image.height, lines };
-  };
-
-  // Serialize InferenceSession.run calls within a single thread so WASM sessions never overlap.
-  const next = localRunChain.then(runTask, runTask);
-  localRunChain = next.catch(() => {});
-  return next;
-}
-
-if (!isMainThread && parentPort) {
-  parentPort.on("message", async (msg) => {
-    try {
-      const buf = Buffer.isBuffer(msg.buffer) ? msg.buffer : Buffer.from(msg.buffer);
-      const result = await recognizeDocumentPageLocal(buf, msg.mimeType, msg.options || {});
-      parentPort.postMessage({ id: msg.id, ok: true, result });
-    } catch (error) {
-      parentPort.postMessage({ id: msg.id, ok: false, error: String(error?.message || error) });
-    }
-  });
-}
-
-let workerPool = null;
-let workerPoolDisabled = false;
-
-function getOcrWorkerPool() {
-  if (workerPoolDisabled || !isMainThread || process.env.QH_OCR_NO_WORKERS === "1") return null;
-  if (workerPool) return workerPool;
-
-  const cpuCount = Math.max(1, (os.cpus?.() || []).length);
-  // Keep 32-bit Win7 (ia32) to 2 WASM workers max to protect 2GB address space; up to 3 on 64-bit.
-  const maxWorkers = process.arch === "ia32"
-    ? Math.min(2, cpuCount)
-    : Math.min(3, Math.max(2, cpuCount - 1));
-
-  const slots = [];
-  const queue = [];
-  let seq = 0;
-
-  const pump = () => {
-    while (queue.length > 0) {
-      const idle = slots.find((s) => !s.busy && !s.dead);
-      if (!idle) break;
-      const job = queue.shift();
-      idle.busy = true;
-      idle.currentJob = job;
-      try { idle.worker.ref(); } catch {}
-      const copy = Uint8Array.from(job.buffer);
-      idle.worker.postMessage(
-        { id: job.id, buffer: copy, mimeType: job.mimeType, options: job.options },
-        [copy.buffer]
-      );
-    }
-  };
-
-  const spawnSlot = () => {
-    const worker = new Worker(__filename, {
-      workerData: { resourcesPath: process.resourcesPath || "" }
-    });
-    try { worker.unref(); } catch {}
-    const slot = { worker, busy: false, dead: false, currentJob: null };
-
-    worker.on("message", (msg) => {
-      const job = slot.currentJob;
-      slot.busy = false;
-      slot.currentJob = null;
-      if (!queue.length) {
-        try { worker.unref(); } catch {}
-      }
-      if (job && msg && msg.id === job.id) {
-        if (msg.ok) job.resolve(msg.result);
-        else job.reject(new Error(msg.error || "OCR worker 识别失败"));
-      }
-      pump();
-    });
-
-    const handleCrash = (err) => {
-      slot.dead = true;
-      slot.busy = false;
-      const job = slot.currentJob;
-      slot.currentJob = null;
-      const idx = slots.indexOf(slot);
-      if (idx >= 0) slots.splice(idx, 1);
-      if (!slots.length) {
-        workerPoolDisabled = true;
-        workerPool = null;
-        while (queue.length) {
-          const pending = queue.shift();
-          recognizeDocumentPageLocal(pending.buffer, pending.mimeType, pending.options).then(pending.resolve, pending.reject);
-        }
-      }
-      if (job) {
-        // Transparently retry the interrupted job on local runtime so a worker glitch never fails a case
-        recognizeDocumentPageLocal(job.buffer, job.mimeType, job.options).then(job.resolve, job.reject);
-      } else if (err) {
-        pump();
-      }
-    };
-
-    worker.on("error", handleCrash);
-    worker.on("exit", (code) => {
-      if (code !== 0 && !slot.dead) handleCrash(new Error(`OCR worker exited with code ${code}`));
-    });
-
-    slots.push(slot);
-    return slot;
-  };
-
-  try {
-    spawnSlot();
-  } catch {
-    workerPoolDisabled = true;
-    return null;
+async function recognizeDocumentPage(buffer, mimeType = "image/jpeg", { minYRatio = 0.22, rootDir } = {}) {
+  const runtime = await getOcrRuntime(rootDir);
+  const image = decodeImageBuffer(buffer, mimeType);
+  const prep = buildDetTensor(runtime.ort, image);
+  const detOut = await runtime.det.run({ x: prep.tensor });
+  const prob = detOut[runtime.det.outputNames[0]];
+  const boxes = extractConnectedBoxes(prob.data, prob.dims[3], prob.dims[2]);
+  const lines = [];
+  for (const box of boxes.slice(0, 180)) {
+    const y1 = Math.max(0, Math.floor((box.y1 * image.height) / prep.height));
+    if (y1 < image.height * minYRatio) continue;
+    const x1 = Math.max(0, Math.floor((box.x1 * image.width) / prep.width));
+    const x2 = Math.min(image.width, Math.ceil(((box.x2 + 1) * image.width) / prep.width));
+    const y2 = Math.min(image.height, Math.ceil(((box.y2 + 1) * image.height) / prep.height));
+    const recOut = await runtime.rec.run({ x: buildRecTensor(runtime.ort, image, x1, y1, x2, y2) });
+    const decoded = decodeCtc(recOut[runtime.rec.outputNames[0]], runtime.dictionary);
+    if (!decoded.text || decoded.score < 0.25) continue;
+    const pt = [
+      Number(((x1 * PDF_PT_WIDTH) / image.width).toFixed(2)),
+      Number(((y1 * PDF_PT_HEIGHT) / image.height).toFixed(2)),
+      Number(((x2 * PDF_PT_WIDTH) / image.width).toFixed(2)),
+      Number(((y2 * PDF_PT_HEIGHT) / image.height).toFixed(2))
+    ];
+    lines.push({ text: decoded.text, score: Number(decoded.score.toFixed(3)), x1, y1, x2, y2, pt });
   }
-
-  workerPool = {
-    run(buffer, mimeType, options) {
-      if (slots.every((s) => s.busy) && slots.length < maxWorkers) {
-        try { spawnSlot(); } catch {}
-      }
-      return new Promise((resolve, reject) => {
-        queue.push({
-          id: ++seq,
-          buffer,
-          mimeType,
-          options: {
-            docKey: options?.docKey || "",
-            minYRatio: options?.minYRatio,
-            maxYRatio: options?.maxYRatio,
-            rootDir: options?.rootDir || path.resolve(__dirname, "..")
-          },
-          resolve,
-          reject
-        });
-        pump();
-      });
-    }
-  };
-  return workerPool;
-}
-
-async function recognizeDocumentPage(buffer, mimeType = "image/jpeg", options = {}) {
-  const pool = getOcrWorkerPool();
-  if (pool) {
-    return pool.run(buffer, mimeType, options);
-  }
-  return recognizeDocumentPageLocal(buffer, mimeType, options);
+  return { width: image.width, height: image.height, lines };
 }
 
 async function recognizeIdCardImage(buffer, mimeType = "image/jpeg", { rootDir } = {}) {
@@ -731,10 +536,8 @@ function resolveDocumentPlacements(docKey, pageOcrList = [], context = {}) {
 module.exports = {
   PDF_PT_WIDTH,
   PDF_PT_HEIGHT,
-  DOC_OCR_ROI,
   decodeImageBuffer,
   recognizeDocumentPage,
-  recognizeDocumentPageLocal,
   recognizeIdCardImage,
   resolveDocumentPlacements
 };

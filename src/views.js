@@ -582,7 +582,6 @@ function marks(m, v) {
 
 function sheetsGrid(state, v) {
   const docs = state.result?.completedDocs;
-  const anyExplicitFail = Object.values(state.docStates || {}).includes("failed");
   return `
     <ol class="sheets" data-key="sheets">
       ${MANIFEST.map((m, i) => {
@@ -590,7 +589,7 @@ function sheetsGrid(state, v) {
         const docState = state.runKind === "prepare" ? state.docStates[i] : "";
         const done = Boolean(doc) || docState === "done";
         const active = !done && state.running && docState === "active";
-        const failed = !done && state.runError && (docState === "failed" || (!anyExplicitFail && docState === "active"));
+        const failed = !done && state.runError && docState === "active";
         const party = doc ? doc.partyHandSignRequired : m.party;
         const seals = doc
           ? (doc.placements?.length ? doc.placements.map((p) => `${p.role}：${p.sealName.replace("青海省交通运输综合行政执法西宁高速支队韵家口大队", "大队")}`).join("；") : "不盖执法章")

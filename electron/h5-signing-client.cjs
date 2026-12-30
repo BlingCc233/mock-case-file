@@ -48,18 +48,6 @@ function createH5SigningClient({
   rootDir,
   recognize = recognizeDocumentPage
 } = {}) {
-  const sealDimCache = new Map();
-
-  function getSealDimensions(matched) {
-    const cacheKey = matched.sealCode || `${matched.sealName}:${matched.sealImage.length}`;
-    let dims = sealDimCache.get(cacheKey);
-    if (!dims) {
-      const decodedImg = decodeImageBuffer(Buffer.from(matched.sealImage, "base64"), "image/jpeg");
-      dims = { width: decodedImg.width, height: decodedImg.height };
-      sealDimCache.set(cacheKey, dims);
-    }
-    return dims;
-  }
   async function openSessionFromCaseForm(signForm) {
     const targetUrl = signForm.hfiveUrl || `${signingOrigin}/H5PDF/pdfShow/v2/apiPdfUpload/`;
     const params = new URLSearchParams();
@@ -116,9 +104,33 @@ function createH5SigningClient({
       return { skipped: true, reason: "该文书仅需当事人手写签字，无需执法人员或公章电签", placements: [] };
     }
 
-    // Validate & collect required CA signer credentials upfront before opening H5 session
+    const session = await openSessionFromCaseForm(signForm);
+    onLog(`已建立签章会话 viewId=${session.viewId}（共 ${session.imgUrls.length || session.imgSize} 页）`);
+
+    const pageOcrList = [];
+    const pageCssSizes = new Map();
+    for (let p = 0; p < session.imgUrls.length; p += 1) {
+      const pageNum = p + 1;
+      const imgRes = await fetch(session.imgUrls[p], {
+        headers: session.cookie ? { Cookie: session.cookie } : {}
+      });
+      if (!imgRes.ok) throw new Error(`下载签章渲染页失败 P${pageNum}: HTTP ${imgRes.status}`);
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      const ocr = await recognize(buf, "image/jpeg", { rootDir });
+      pageCssSizes.set(pageNum, {
+        width: ocr.width / session.imageMultiple,
+        height: ocr.height / session.imageMultiple
+      });
+      pageOcrList.push({ pageNum, width: ocr.width, height: ocr.height, lines: ocr.lines });
+    }
+
+    const placements = resolveDocumentPlacements(docKey, pageOcrList, signContext);
+    if (!placements.length) {
+      return { skipped: true, reason: "无需电签", placements: [] };
+    }
+
     const distinctAccounts = new Map();
-    for (const pl of dryCheck) {
+    for (const pl of placements) {
       const signerName = pl.signer;
       const cred = vault.findSigningCredential(signerName);
       if (!cred) {
@@ -127,66 +139,12 @@ function createH5SigningClient({
       distinctAccounts.set(cred.username, cred);
     }
 
-    const session = await openSessionFromCaseForm(signForm);
-    onLog(`已建立签章会话 viewId=${session.viewId}（共 ${session.imgUrls.length || session.imgSize} 页）`);
-
-    // Concurrently: (1) fetch & OCR all rendered pages, and (2) log into H5PDF for all required signers on this viewId
-    const pagesTask = Promise.all(
-      session.imgUrls.map(async (imgUrl, p) => {
-        const pageNum = p + 1;
-        const imgRes = await fetch(imgUrl, {
-          headers: session.cookie ? { Cookie: session.cookie } : {}
-        });
-        if (!imgRes.ok) throw new Error(`下载签章渲染页失败 P${pageNum}: HTTP ${imgRes.status}`);
-        const buf = Buffer.from(await imgRes.arrayBuffer());
-        const ocr = await recognize(buf, "image/jpeg", { rootDir, docKey });
-        return {
-          pageNum,
-          width: ocr.width,
-          height: ocr.height,
-          lines: ocr.lines,
-          cssSize: {
-            width: ocr.width / session.imageMultiple,
-            height: ocr.height / session.imageMultiple
-          }
-        };
-      })
-    );
-
-    const sealsTask = (async () => {
-      const sealMap = new Map();
-      for (const cred of distinctAccounts.values()) {
-        const seals = await loginSigningAccount(session, cred);
-        for (const seal of seals) {
-          sealMap.set(seal.sealCode || seal.sealName, seal);
-        }
-      }
-      return sealMap;
-    })();
-
-    const [recognizedPages, sealMap] = await Promise.all([pagesTask, sealsTask]);
-
-    const pageCssSizes = new Map();
-    const pageOcrList = recognizedPages.map((pg) => {
-      pageCssSizes.set(pg.pageNum, pg.cssSize);
-      return { pageNum: pg.pageNum, width: pg.width, height: pg.height, lines: pg.lines };
-    });
-
-    const placements = resolveDocumentPlacements(docKey, pageOcrList, signContext);
-    if (!placements.length) {
-      return { skipped: true, reason: "无需电签", placements: [] };
-    }
-
-    // Ensure any additional signer discovered on multi-page docs is also logged in
-    for (const pl of placements) {
-      const cred = vault.findSigningCredential(pl.signer);
-      if (!cred) {
-        throw new Error(`未找到「${pl.signer}」的签章系统账号映射，请在“签章库”中补充其身份证号`);
-      }
-      if (!distinctAccounts.has(cred.username)) {
-        distinctAccounts.set(cred.username, cred);
-        const seals = await loginSigningAccount(session, cred);
-        for (const seal of seals) sealMap.set(seal.sealCode || seal.sealName, seal);
+    // Log into H5PDF for every required signer on this viewId and merge all returned seals
+    const sealMap = new Map();
+    for (const cred of distinctAccounts.values()) {
+      const seals = await loginSigningAccount(session, cred);
+      for (const seal of seals) {
+        sealMap.set(seal.sealCode || seal.sealName, seal);
       }
     }
     const sealPool = [...sealMap.values()];
@@ -202,7 +160,8 @@ function createH5SigningClient({
         throw new Error(`签章池中未找到印章「${pl.isOfficialSeal ? pl.sealName : pl.signer}」（可用：${sealPool.map((s) => s.sealName).slice(0, 20).join("、")}）`);
       }
 
-      const decodedImg = getSealDimensions(matched);
+      const sealBuf = Buffer.from(matched.sealImage, "base64");
+      const decodedImg = decodeImageBuffer(sealBuf, "image/jpeg");
       const realWidth = (decodedImg.width * 96) / matched.imageDpi;
       const realHeight = (decodedImg.height * 96) / matched.imageDpi;
 

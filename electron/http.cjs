@@ -10,15 +10,6 @@ const MAX_REDIRECTS = 5;
 const MAX_BODY_BYTES = 100 * 1024 * 1024;
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"]);
 
-const httpKeepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 8, keepAliveMsecs: 5000 });
-const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 8, keepAliveMsecs: 5000 });
-
-function pickAgent(target) {
-  const host = target.hostname;
-  if (host === "127.0.0.1" || host === "localhost" || host === "::1") return undefined;
-  return target.protocol === "https:" ? httpsKeepAliveAgent : httpKeepAliveAgent;
-}
-
 function encodeMultipart(fields = {}, file) {
   const boundary = `----qhdesk${crypto.randomBytes(16).toString("hex")}`;
   const quote = (value) => String(value).replace(/["\r\n]/g, "_");
@@ -90,7 +81,7 @@ function fetch(url, { method = "GET", headers = {}, body, timeoutMs = DEFAULT_TI
     };
 
     const transport = target.protocol === "https:" ? https : http;
-    const req = transport.request(target, { method, headers: sendHeaders, agent: pickAgent(target) }, (res) => {
+    const req = transport.request(target, { method, headers: sendHeaders }, (res) => {
       const chunks = [];
       let size = 0;
       res.on("data", (chunk) => {
